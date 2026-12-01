@@ -156,8 +156,11 @@ Getting started
 4. Press PLAY (or Enter).
 
 After installing, the launcher runs the game once in the background to take its title screen
-for the banner, and uses the game's icon from your APK for its windows. "Create desktop
-shortcut" on the Play page adds a shortcut with that icon that starts the game directly.
+for the banner. "Create desktop shortcut" on the Play page adds a shortcut to the launcher.
+
+Updates: the launcher checks this project's GitHub releases when it starts (and from its
+About page). Updating only replaces the program's own files; your game, saves and settings
+are kept.
 
 Controls (keys are rebindable on the launcher's Controls page)
 - The bean bounces by itself; you steer it left and right.

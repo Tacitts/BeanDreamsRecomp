@@ -150,6 +150,14 @@ const char *rt_achievement_title(const char *id);   /* "bq2_wallclimber" -> "Wal
 void rt_overlay_read_fb(unsigned fb, int w, int h, void *out);
 void rt_overlay_bind_fb(unsigned fb);
 
+/* updates from GitHub releases (update.c) */
+enum { RT_UPDATE_UNKNOWN, RT_UPDATE_ERROR, RT_UPDATE_NO_RELEASES, RT_UPDATE_CURRENT, RT_UPDATE_AVAILABLE };
+typedef struct { int state; char current[32], latest[64], zip_url[1024]; } RtUpdate;
+int rt_update_check(RtUpdate *u);                               /* returns u->state */
+int rt_update_download_and_apply(const RtUpdate *u, void (*progress)(int pct, void *ctx), void *ctx, char *err, size_t cap);
+int rt_update_apply_zip(const wchar_t *zip, char *err, size_t cap);
+void rt_update_cleanup(void);                                   /* remove *.old left by an update */
+
 /* saves (saves.c) */
 void rt_saves_backup(int keep);          /* copy game\save to game\save-backups\<time> */
 int rt_saves_list(wchar_t names[][64], int max);

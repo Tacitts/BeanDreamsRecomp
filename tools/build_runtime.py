@@ -76,6 +76,34 @@ def gen_imports(names_file: str, out: str) -> None:
             fh.write(new)
 
 
+ICON_DENSITIES = ("xxxhdpi", "xxhdpi", "xhdpi", "hdpi", "mdpi", "ldpi")   # 192, 144, 96, 72, 48, 36 px
+
+
+def write_game_icon(apk: str, out: str) -> None:
+    """An .ico with every launcher-icon size the APK has, stored as PNG entries (Windows Vista+)."""
+    import struct
+    import zipfile
+    frames = []
+    with zipfile.ZipFile(apk) as z:
+        names = set(z.namelist())
+        for d in ICON_DENSITIES:
+            n = f"res/mipmap-{d}-v4/icon.png"
+            if n in names:
+                png = z.read(n)
+                w, h = struct.unpack(">II", png[16:24])
+                frames.append((w, h, png))
+    if not frames:
+        raise SystemExit(f"no launcher icon found in {apk}")
+    header = struct.pack("<HHH", 0, 1, len(frames))
+    entries, data, offset = b"", b"", 6 + 16 * len(frames)
+    for w, h, png in frames:
+        entries += struct.pack("<BBBBHHII", w if w < 256 else 0, h if h < 256 else 0, 0, 0, 1, 32, len(png), offset)
+        data += png
+        offset += len(png)
+    with open(out, "wb") as fh:
+        fh.write(header + entries + data)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mingw")
@@ -83,6 +111,7 @@ def main() -> None:
     ap.add_argument("-j", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--version", default="0.2.0")
+    ap.add_argument("--icon-apk", help="Bean Dreams APK to take the exe's icon from (release builds)")
     args = ap.parse_args()
     ver_file = os.path.join(BUILD, "rt_obj", "version.txt")
     args.version_changed = not os.path.exists(ver_file) or open(ver_file).read() != args.version
@@ -139,12 +168,24 @@ def main() -> None:
     # resources: icon, version info, manifest
     res_dir = os.path.join(ROOT, "runtime", "res")
     res_obj = os.path.join(obj_dir, "app_res.o")
-    res_srcs = [os.path.join(res_dir, f) for f in ("app.rc", "app.ico", "app.manifest")]
-    if stale(res_obj, *res_srcs) or args.version_changed:
-        r = subprocess.run([os.path.join(mingw, "bin", "x86_64-w64-mingw32-windres.exe"), "-I", res_dir, "-I", gen_dir,
-                            os.path.join(res_dir, "app.rc"), "-o", res_obj], capture_output=True, text=True)
-        if r.returncode:
-            raise SystemExit(f"resource compile failed:\n{r.stderr}")
+    # Release builds pass --icon-apk so the exe shows the game's own icon, taken from the APK on the build
+    # machine into build\rt_gen (never into the repository). Without it the exe keeps the bean icon.
+    icon_apk = args.icon_apk or os.environ.get("BDR_ICON_APK")
+    icon = os.path.join(res_dir, "app.ico")
+    if icon_apk:
+        icon = os.path.join(gen_dir, "game_icon.ico")
+        write_game_icon(icon_apk, icon)
+    rc_text = open(os.path.join(res_dir, "app.rc"), encoding="utf-8").read()
+    rc_text = rc_text.replace('"app.ico"', '"' + icon.replace("\\", "/") + '"')
+    rc_text = rc_text.replace('"app.manifest"', '"' + os.path.join(res_dir, "app.manifest").replace("\\", "/") + '"')
+    gen_rc = os.path.join(gen_dir, "app.rc")
+    with open(gen_rc, "w", encoding="utf-8") as fh:
+        fh.write(rc_text)
+    r = subprocess.run([os.path.join(mingw, "bin", "x86_64-w64-mingw32-windres.exe"), "-I", res_dir, "-I", gen_dir,
+                        gen_rc, "-o", res_obj], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(f"resource compile failed:\n{r.stderr}")
+    print(f"icon: {'the game icon from ' + os.path.basename(icon_apk) if icon_apk else 'project bean icon'}")
 
     sdk = os.path.join(OUT, "sdk")
     os.makedirs(os.path.join(sdk, "include"), exist_ok=True)
@@ -153,7 +194,7 @@ def main() -> None:
     link = [cc, "-o", exe, *objs, "-g", "-mwindows",
             "-Wl,--export-all-symbols", f"-Wl,--out-implib,{os.path.join(sdk, 'libbdr.dll.a')}",
             "-L", os.path.join(sdl, "lib"), "-lSDL3",
-            "-lmfplat", "-lmfreadwrite", "-lmfuuid", "-lshlwapi", "-lole32", "-lcomctl32", "-lcomdlg32", "-lshell32", "-lwindowscodecs", "-luuid"]
+            "-lmfplat", "-lmfreadwrite", "-lmfuuid", "-lshlwapi", "-lole32", "-lcomctl32", "-lcomdlg32", "-lshell32", "-lwindowscodecs", "-luuid", "-lwinhttp"]
     r = subprocess.run(link, capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(f"link failed:\n{r.stderr[:5000]}")

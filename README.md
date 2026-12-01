@@ -17,7 +17,8 @@ launcher translates the code from your APK on your own PC the first time you ins
   levels, stick panning on the world map), vibration, and a rebindable keyboard
 - All 31 achievements, with pop-ups and an achievements menu
 - Speedrun timer, PNG screenshots, automatic save backups with restore
-- A launcher for installing the game, settings, controls, saves and achievements
+- A launcher for installing the game, settings, controls, saves, achievements and updates
+- Updates through the launcher, which keep your game, saves and settings
 - Optional Discord "Now playing" status
 
 ## Getting started

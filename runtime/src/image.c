@@ -277,9 +277,8 @@ int rt_make_shortcut(const wchar_t *folder) {
     int ok = 0;
     if (FAILED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW, (void **)&sl))) return 0;
     IShellLinkW_SetPath(sl, exe);
-    IShellLinkW_SetArguments(sl, L"--play");
     IShellLinkW_SetWorkingDirectory(sl, rt_exe_dir());
-    IShellLinkW_SetDescription(sl, L"Play Bean Dreams");
+    IShellLinkW_SetDescription(sl, L"Bean Dreams launcher");
     if (GetFileAttributesW(ico) != INVALID_FILE_ATTRIBUTES) IShellLinkW_SetIconLocation(sl, ico, 0);
     if (SUCCEEDED(IShellLinkW_QueryInterface(sl, &IID_IPersistFile, (void **)&pf))) {
         ok = SUCCEEDED(IPersistFile_Save(pf, lnk, TRUE));

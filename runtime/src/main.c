@@ -426,6 +426,13 @@ int main(int argc, char **argv) {
     int wargc;
     wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
     if (wargv) {
+        if (wargc == 3 && !wcscmp(wargv[1], L"--apply-update")) {   /* test: install a release zip over this copy */
+            char err[256] = "";
+            int ok = rt_update_apply_zip(wargv[2], err, sizeof err);
+            puts(ok ? "update applied" : err);
+            LocalFree(wargv);
+            return ok ? 0 : 1;
+        }
         if (wargc == 3 && !wcscmp(wargv[1], L"--make-shortcut")) {   /* test: the launcher's shortcut, in DIR */
             int ok = rt_make_shortcut(wargv[2]);
             LocalFree(wargv);

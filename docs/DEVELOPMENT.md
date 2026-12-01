@@ -75,6 +75,11 @@ python -I tools/install_game.py path\to\bean-dreams.apk --game build\runtime\gam
 build\runtime\BeanDreamsRecomp.exe
 ```
 
+Release builds take the exe's icon from the game: `--icon-apk path\to\bean-dreams.apk` (or the
+`BDR_ICON_APK` environment variable) writes the APK's launcher icons into `build\rt_gen\game_icon.ico`
+and compiles that in. The icon never goes into the repository; without the option the exe gets the
+project's bean icon (`runtime/res/app.ico`).
+
 The translator on its own:
 
 ```
@@ -105,6 +110,21 @@ cleared on a new save with only the controller:
 ```
 python -I tools/run_test.py complete --frames 4300 --pad 1500:a --pad 2300:a:10 --pad 2700:leftx=30000:1000 --test-save build\testsave
 ```
+
+## Updates
+`runtime/src/update.c`. The launcher asks `api.github.com/repos/Tacitts/BeanDreamsRecomp/releases/latest`
+at start-up and on its About page, compares the release tag (`v0.3.0`) with the build's version, and
+offers the release's `.zip` asset. Installing downloads it into `update\`, unpacks it with Windows'
+`tar.exe`, and copies the program's files over the install. `game\`, `bdr_settings.ini`, `screenshots\`
+and `logs\` are never touched; files in use (the exe, `SDL3.dll`) are renamed to `*.old` and removed at
+the next start. The launcher then restarts; if the new version uses a different translator version,
+the Play page asks for a rebuild.
+
+So a release needs: a tag like `v0.3.0`, the version passed to `build_runtime.py --version` and
+`package.py --version`, and the package zip (one `BeanDreamsRecomp\` folder) attached as an asset.
+
+Testing: `BDR_UPDATE_API=<url>` points the check at another releases endpoint, and
+`BeanDreamsRecomp.exe --apply-update ZIP` installs a local zip over that copy without the launcher.
 
 ## Packaging
 ```

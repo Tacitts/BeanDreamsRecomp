@@ -35,6 +35,7 @@
 #define WM_APP_PROGRESS (WM_APP + 1)
 #define WM_APP_FINISHED (WM_APP + 2)
 #define WM_APP_TITLE    (WM_APP + 3)
+#define WM_APP_UPDATE   (WM_APP + 4)   /* wp: 0 check finished, 1 progress, 2 update finished (lp: ok) */
 
 static HWND wnd;
 static float K = 1.0f;   /* DPI scale */
@@ -349,7 +350,7 @@ static void make_fonts(void) {
 enum {
     H_NONE, H_NAV, H_PLAY = 20, H_SAVE, H_QUIT, H_INSTALL, H_SHORTCUT,
     H_DROP = 40, H_TOGGLE = 80, H_SLIDER = 120, H_CELL = 140, H_DEFAULTS = 200, H_LIST = 210,
-    H_RESTORE = 300, H_BACKUP, H_FOLDER, H_OPEN_GAME, H_OPEN_SHOTS, H_OPEN_LOG, H_OPEN_LICENSES, H_RETITLE,
+    H_RESTORE = 300, H_BACKUP, H_FOLDER, H_OPEN_GAME, H_OPEN_SHOTS, H_OPEN_LOG, H_OPEN_LICENSES, H_RETITLE, H_UPDATE, H_CHECK_UPDATE,
 };
 typedef struct { RECT r; int id; } Hit;
 static Hit hits[160];
@@ -577,43 +578,18 @@ static void draw_banner(void) {
         }
         blit(banner, 0, 0, 1);
     } else {
-        /* until the game has shown its title screen once: a night-sky gradient, the game's icon, the name */
+        /* no artwork until the game is installed and has shown its title screen: a plain header */
         GdiFlush();
         for (int y = 0; y < h; y++) {
             float t = (float)y / h;
-            int r = (int)(0x3A + (0x0E - 0x3A) * t), g = (int)(0x1E + (0x2A - 0x1E) * t), b = (int)(0x5C + (0x4A - 0x5C) * t);
+            int r = (int)(0x26 + (0x1C - 0x26) * t), g = (int)(0x26 + (0x1C - 0x26) * t), b = (int)(0x2E + (0x21 - 0x2E) * t);
             for (int x = 0; x < w; x++) bb[y * bb_w + x] = (uint32_t)(r << 16 | g << 8 | b);
         }
-        unsigned seed = 12345;
-        for (int i = 0; i < 140; i++) {
-            seed = seed * 1103515245 + 12345; int sx = (int)((seed >> 8) % (unsigned)w);
-            seed = seed * 1103515245 + 12345; int sy = (int)((seed >> 8) % (unsigned)h);
-            seed = seed * 1103515245 + 12345;
-            circle(sx, sy, (0.6f + (seed >> 8) % 100 / 70.0f) * K, 0xFFFFFF);
-        }
-        int isz = S_(132), ix = w / 2 - S_(250), iy = (h - isz) / 2 - S_(6);
-        if (icon_img) {
-            if (!icon_small || icon_small->w != isz) {
-                if (icon_small) rt_image_free(icon_small);
-                icon_small = rt_image_resample(icon_img, 0, 0, (float)icon_img->w, (float)icon_img->h, isz, isz);
-            }
-            rrect(ix - S_(4), iy - S_(4), isz + S_(8), isz + S_(8), S_(30), 0xFFFFFF, 0.12f);
-            blit(icon_small, ix, iy, 1);
-        } else {
-            /* not installed yet: this program's own (bean) icon */
-            static HICON app_icon;
-            static int app_icon_size;
-            if (!app_icon || app_icon_size != isz) {
-                if (app_icon) DestroyIcon(app_icon);
-                app_icon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON, isz, isz, 0);
-                app_icon_size = isz;
-            }
-            GdiFlush();
-            if (app_icon) DrawIconEx(bb_dc, ix, iy, app_icon, isz, isz, 0, NULL, DI_NORMAL);
-        }
-        text(L"Bean Dreams", f_big, 0xFFFFFF, ix + isz + S_(28), iy + S_(18), S_(460), S_(60), DT_SINGLELINE);
-        text(grabbing ? L"Recompiled for Windows   \x00b7   preparing title art\x2026" : L"Recompiled for Windows", f_card,
-             0xD8D0F0, ix + isz + S_(32), iy + S_(78), S_(460), S_(30), DT_SINGLELINE);
+        text(L"Bean Dreams", f_big, 0xFFFFFF, 0, h / 2 - S_(46), w, S_(60), DT_CENTER | DT_SINGLELINE);
+        const wchar_t *sub = !rt_game_installed() ? L"Recompiled for Windows   \x00b7   install the game to begin"
+                             : grabbing ? L"Recompiled for Windows   \x00b7   preparing title art\x2026"
+                             : L"Recompiled for Windows";
+        text(sub, f_card, C_DIM, 0, h / 2 + S_(14), w, S_(30), DT_CENTER | DT_SINGLELINE);
     }
     /* fade into the window background */
     int fade = S_(56);
@@ -639,6 +615,62 @@ static void read_install_info(char *game, size_t cap) {
     if (g && (g = strchr(g + 6, '"'))) {
         const char *e = strchr(g + 1, '"');
         if (e && (size_t)(e - g - 1) < cap) { memcpy(game, g + 1, (size_t)(e - g - 1)); game[e - g - 1] = 0; }
+    }
+}
+
+/* ------------------------------------------------------------ updates */
+
+static RtUpdate upd;                     /* the last check's result */
+static volatile LONG checking, updating;
+static int update_pct;
+static char update_err[256];
+
+static DWORD WINAPI check_thread(LPVOID unused) {
+    RtUpdate u;
+    rt_update_check(&u);
+    upd = u;
+    InterlockedExchange(&checking, 0);
+    if (wnd) PostMessageW(wnd, WM_APP_UPDATE, 0, 0);
+    return 0;
+}
+
+static void start_update_check(void) {
+    if (updating || InterlockedCompareExchange(&checking, 1, 0)) return;
+    CloseHandle(CreateThread(NULL, 0, check_thread, NULL, 0, NULL));
+}
+
+static void update_progress(int pct, void *ctx) {
+    if (pct != update_pct && wnd) PostMessageW(wnd, WM_APP_UPDATE, 1, (LPARAM)pct);
+}
+
+static DWORD WINAPI update_thread(LPVOID unused) {
+    update_err[0] = 0;
+    int ok = rt_update_download_and_apply(&upd, update_progress, NULL, update_err, sizeof update_err);
+    if (wnd) PostMessageW(wnd, WM_APP_UPDATE, 2, ok);
+    return 0;
+}
+
+static void start_update(void) {
+    if (upd.state != RT_UPDATE_AVAILABLE || updating || installing) return;
+    wchar_t q[300];
+    swprintf(q, 300, L"Download and install Bean Dreams Recomp %hs?\n\nYour installed game, saves and settings are kept. "
+                     L"The launcher restarts when it's done.", upd.latest);
+    if (MessageBoxW(wnd, q, L"Update", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    stop_title_grab();
+    updating = 1;
+    update_pct = 0;
+    CloseHandle(CreateThread(NULL, 0, update_thread, NULL, 0, NULL));
+}
+
+static void update_status(wchar_t *out, int cap) {
+    if (updating) swprintf(out, cap, L"Downloading %hs\x2026 %d%%", upd.latest, update_pct);
+    else if (checking) swprintf(out, cap, L"Checking for updates\x2026");
+    else switch (upd.state) {
+    case RT_UPDATE_AVAILABLE: swprintf(out, cap, L"Version %hs is available (you have %hs).", upd.latest, upd.current); break;
+    case RT_UPDATE_CURRENT: swprintf(out, cap, L"You have the latest version (%hs).", upd.current); break;
+    case RT_UPDATE_NO_RELEASES: swprintf(out, cap, L"No releases have been published yet."); break;
+    case RT_UPDATE_ERROR: swprintf(out, cap, L"Couldn't reach GitHub to check for updates."); break;
+    default: swprintf(out, cap, L"Updates come from the project's GitHub releases."); break;
     }
 }
 
@@ -672,7 +704,7 @@ static void page_play(void) {
          x + S_(246), y, w - S_(246), S_(32), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     y += S_(44);
     button(H_SHORTCUT, L"Create desktop shortcut", x, y, S_(230), S_(32), inst && !installing, 0);
-    text(L"Starts the game directly, with the game's own icon.", f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32),
+    text(L"Opens this launcher, with the game's own icon.", f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32),
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     y += S_(56);
 
@@ -683,6 +715,23 @@ static void page_play(void) {
         MultiByteToWideChar(CP_UTF8, 0, *game ? game : "Bean Dreams", -1, g, 160);
         swprintf(line, 300, L"%ls   \x00b7   translated to x86-64 on this PC", g);
         text(line, f_small, C_FAINT, x, y, w, S_(20), DT_SINGLELINE);
+    }
+    if (upd.state == RT_UPDATE_AVAILABLE || updating) {   /* update card at the bottom of the page */
+        int ch2 = S_(62), cy = bb_h - S_(56) - ch2;
+        card(x, cy, w, ch2, S_(7), 0x22303A, 0x3C6E8F);
+        circle(x + S_(24), cy + S_(22), S_(5.5f), 0x6FC3F7);
+        wchar_t t[160], st[200];
+        swprintf(t, 160, L"Update available: %hs", upd.latest);
+        update_status(st, 200);
+        text(t, f_card, C_TEXT, x + S_(44), cy + S_(9), w - S_(220), S_(24), DT_SINGLELINE | DT_VCENTER);
+        text(st, f_small, 0xD6D6DC, x + S_(44), cy + S_(32), w - S_(220), S_(20), DT_SINGLELINE | DT_END_ELLIPSIS);
+        if (updating) {
+            int bx = x + w - S_(170), bw = S_(150), by = cy + S_(27);
+            rrect(bx, by, bw, S_(8), S_(4), 0x3E3E48, 1);
+            rrect(bx, by, bw * update_pct / 100 > S_(8) ? bw * update_pct / 100 : S_(8), S_(8), S_(4), 0x6FC3F7, 1);
+        } else {
+            button(H_UPDATE, L"Update now", x + w - S_(160), cy + S_(15), S_(140), S_(32), !installing, 1);
+        }
     }
 }
 
@@ -889,7 +938,7 @@ static void page_about(void) {
     const wchar_t *about =
         L"An unofficial Windows port of Bean Dreams for Android, made by static recompilation: the game's ARM64 code "
         L"from your own APK is translated to C and compiled for x86-64 on this PC the first time you install it. "
-        L"No game code, art or sound is included with this program.";
+        L"No game code, levels, art or sound is included with this program (only the game's icon).";
     int hgt = text_height(about, f_body, w);
     text(about, f_body, C_TEXT, x, y, w, hgt, DT_WORDBREAK);
     y += hgt + S_(18);
@@ -902,6 +951,16 @@ static void page_about(void) {
            rt_game_installed() && !rt_game_needs_rebuild() && !grabbing, 0);
     text(L"Takes the banner from the game's title screen again.", f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32),
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    y += S_(46);
+    {
+        wchar_t st[200];
+        update_status(st, 200);
+        if (upd.state == RT_UPDATE_AVAILABLE || updating)
+            button(H_UPDATE, updating ? L"Updating\x2026" : L"Update now", x, y, S_(230), S_(32), !updating && !installing, 1);
+        else
+            button(H_CHECK_UPDATE, checking ? L"Checking\x2026" : L"Check for updates", x, y, S_(230), S_(32), !checking, 0);
+        text(st, f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    }
     y += S_(52);
     note(L"Bean Dreams is \x00a9 Kumobius. This project is not affiliated with or endorsed by Kumobius. "
          L"Built with SDL3, LLVM/Clang (llvm-mingw), Python and ANGLE.", y);
@@ -1106,6 +1165,7 @@ static const char *vk_to_sdl_name(UINT vk, LPARAM lp) {
 static char *cell_value(int a, int col) { return col == 0 ? opt.key1[a] : col == 1 ? opt.key2[a] : opt.pad[a]; }
 
 static int confirm_quit(void) {
+    if (updating) { MessageBoxW(wnd, L"An update is being installed. Please wait until it finishes.", L"Bean Dreams Recomp", MB_ICONINFORMATION); return 0; }
     if (installing && MessageBoxW(wnd, L"The game is still being installed. Quit anyway?", L"Bean Dreams Recomp",
                                   MB_YESNO | MB_ICONQUESTION) != IDYES)
         return 0;
@@ -1118,7 +1178,7 @@ static int confirm_quit(void) {
 }
 
 static void play(void) {
-    if (!rt_game_installed() || rt_game_needs_rebuild() || installing) return;
+    if (!rt_game_installed() || rt_game_needs_rebuild() || installing || updating) return;
     save_settings();
     stop_title_grab();
     play_requested = 1;
@@ -1164,6 +1224,8 @@ static void click(int id, int mx) {
     }
     else if (id == H_OPEN_LICENSES) { wchar_t p[MAX_PATH]; swprintf(p, MAX_PATH, L"%ls\\licenses", exe_dir); if (exists(p)) open_folder(p); else say("No licenses folder in this build"); }
     else if (id == H_RETITLE) start_title_grab();
+    else if (id == H_UPDATE) start_update();
+    else if (id == H_CHECK_UPDATE) start_update_check();
     redraw();
 }
 
@@ -1330,6 +1392,28 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         redraw();
         if (wp) MessageBoxW(h, last_error, L"Installation failed", MB_ICONERROR);
         return 0;
+    case WM_APP_UPDATE:
+        if (wp == 1) update_pct = (int)lp;
+        else if (wp == 2) {
+            updating = 0;
+            if (lp) {   /* restart into the new version */
+                wchar_t exe[MAX_PATH];
+                GetModuleFileNameW(NULL, exe, MAX_PATH);
+                STARTUPINFOW si = {sizeof si};
+                PROCESS_INFORMATION pi;
+                if (CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, exe_dir, &si, &pi)) {
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                }
+                DestroyWindow(h);
+                return 0;
+            }
+            wchar_t m[300];
+            MultiByteToWideChar(CP_UTF8, 0, update_err[0] ? update_err : "The update failed.", -1, m, 300);
+            MessageBoxW(h, m, L"Update failed", MB_ICONERROR);
+        }
+        redraw();
+        return 0;
     case WM_APP_TITLE:
         load_title_art();
         redraw();
@@ -1404,6 +1488,8 @@ int rt_launcher_run(void) {
     load_icon();
     load_title_art();
     if (!title_src) start_title_grab();
+    rt_update_cleanup();
+    start_update_check();
     saves_reload();
 
     ShowWindow(wnd, SW_SHOW);
