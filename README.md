@@ -1,34 +1,70 @@
-# Bean Dreams Recomp
+# Bean Dreams Recompiled
 
-An unofficial native Windows port of the Android version of Bean Dreams, by static recompilation.
+An unofficial native Windows port of the Android version of Bean Dreams. The game's ARM64 code is
+statically recompiled to run as a native Windows program, with no emulator.
 
-**No game code or data is included in this repository or in its releases.** The launcher reads the
-player's own Bean Dreams APK, translates the game's ARM64 code to x86-64 *on the player's PC* the
-first time it runs, and keeps the result there. Bean Dreams is © Kumobius; this project is not
-affiliated with or endorsed by them.
+You need your own copy of the game (the Bean Dreams 4.8 APK). No game files are included: the
+launcher translates the code from your APK on your own PC the first time you install it.
 
-## How it works
-1. **Analyze**: read `lib/arm64-v8a/libKumoGame.so` from the APK and find every function
-   (from `.eh_frame`, dynamic symbols and `init_array`), relocation and import.
-2. **Translate**: turn each ARM64 function into C. Guest pointers are host pointers (both are 64-bit
-   little-endian), so memory accesses translate one to one.
-3. **Compile**: build the C with a bundled Clang into a DLL, cached on the player's PC.
-4. **Run**: a runtime stands in for Android: bionic libc shims, OpenGL ES 2 via ANGLE,
-   the game's Java calls (audio, input, files) reimplemented on SDL.
+[Download the latest release](../../releases/latest)
 
-## Status
-- [x] Milestone 1: analyzer (`tools/analyze.py`). Findings: [docs/milestone1-findings.md](docs/milestone1-findings.md)
-- [ ] Milestone 2: ARM64 → C translator, verified against a reference emulator
-- [ ] Milestone 3: runtime (libc shims, loader, startup) until the game boots
-- [ ] Milestone 4: graphics (ANGLE + SDL) until the title screen shows
-- [ ] Milestone 5: input, audio, saves; launcher UI
+## Features
+- The full game: intro, cutscenes, menus, all levels, music and sound, saves
+- Any window size or aspect ratio (up to 21:9 shows more of each level), windowed, borderless or
+  exclusive fullscreen
+- Render scale with smooth or crisp-pixel filtering, MSAA
+- Xbox controller using the game's own controller mode (highlighted menus, d-pad and stick to pick
+  levels, stick panning on the world map), vibration, and a rebindable keyboard
+- All 31 achievements, with pop-ups and an achievements menu
+- Speedrun timer, PNG screenshots, automatic save backups with restore
+- A launcher for installing the game, settings, controls, saves and achievements
+- Optional Discord "Now playing" status
 
-## Running the analyzer
-Needs Python 3.10+ and LLVM (`llvm-objdump`).
+## Getting started
+1. Download the zip from Releases and extract it anywhere you can write to (not Program Files).
+2. Run `BeanDreamsRecomp.exe` to open the launcher.
+3. Choose your Bean Dreams APK, or drag it onto the window. The launcher translates and compiles the
+   game's code on your PC; this takes about half a minute and only happens once.
+4. Press Play.
 
-```
-python -I tools/analyze.py path\to\bean-dreams.apk --out build/analysis
-```
+Requirements: Windows 10 or 11 (64-bit) and a graphics card with OpenGL ES or Direct3D 11 support.
 
-Writes `report.md`, `functions.tsv`, `imports.tsv` and `mnemonics.tsv` to `build/analysis/`
-(git-ignored, since they are derived from the game).
+While playing: F11 or Alt+Enter toggles fullscreen, F12 takes a screenshot and F3 shows the speedrun
+timer. On the world map, Y (or Z) zooms out and back in, and View (or Tab) shows achievements.
+
+## Known issues
+- In-app purchases don't work, so the Premium worlds stay locked
+- Google Play features (leaderboards, cloud saves) don't work; achievements earned on a phone don't
+  carry over
+- The game's logic always runs at 60 updates per second, as on the phone; faster displays only show
+  frames more often
+- A full playthrough hasn't been confirmed yet, so later levels may have problems
+
+## Reporting problems
+Open an issue and attach:
+- `game\bdr_runtime.log` from next to `BeanDreamsRecomp.exe` (the launcher's About page has a button
+  that opens it)
+- For an install problem, `game\install.log`
+
+## Building from source
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for build steps, how the port works and the testing tools.
+
+## Credits
+- **Tacitts**: project lead, testing and releases
+- **Claude (Anthropic)**: co-developer of the translator, runtime and launcher
+- **Kumobius**: made Bean Dreams
+
+Built on the work of:
+- [SDL3](https://www.libsdl.org/): window, input, controllers and audio output
+- [LLVM/Clang](https://llvm.org/) via [llvm-mingw](https://github.com/mstorsjo/llvm-mingw): compiles the
+  translated game code on the player's PC (included in releases)
+- [Python](https://www.python.org/): runs the translator (embeddable build included in releases)
+- [ANGLE](https://chromium.googlesource.com/angle/angle): OpenGL ES on Direct3D 11 for drivers without
+  OpenGL ES (included in releases)
+- [Unicorn](https://www.unicorn-engine.org/): the reference CPU emulator the translator is tested against
+- [Ghidra](https://ghidra-sre.org/): used to study the game's code
+
+## License
+Licensed under the GNU General Public License v3.0 (see LICENSE).
+
+Bean Dreams is © Kumobius. This project isn't affiliated with or endorsed by Kumobius.
