@@ -1,0 +1,30 @@
+#include <winver.h>
+#include "version.h"
+
+1 ICON "app.ico"
+1 24 "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION BDR_VER_MAJOR,BDR_VER_MINOR,BDR_VER_PATCH,0
+ PRODUCTVERSION BDR_VER_MAJOR,BDR_VER_MINOR,BDR_VER_PATCH,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Bean Dreams Recomp contributors"
+      VALUE "FileDescription", "Bean Dreams Recomp (unofficial PC port launcher)"
+      VALUE "FileVersion", BDR_VER_STRING
+      VALUE "ProductName", "Bean Dreams Recomp"
+      VALUE "ProductVersion", BDR_VER_STRING
+      VALUE "OriginalFilename", "BeanDreamsRecomp.exe"
+      VALUE "LegalCopyright", "Bean Dreams is (c) Kumobius. Unofficial; not affiliated with Kumobius."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

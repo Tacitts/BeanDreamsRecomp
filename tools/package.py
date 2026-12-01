@@ -1,0 +1,202 @@
+"""Package the launcher for players: build/dist/BeanDreamsRecomp/ and a zip of it.
+
+Usage: python -I tools/package.py [--mingw DIR] [--python DIR] [--sdl DIR] [--version X.Y.Z] [--no-zip]
+
+Run tools/build_runtime.py first. The package contains no game code or data: players choose
+their own APK in the launcher, which translates and compiles the game on their PC.
+
+Layout:
+  BeanDreamsRecomp.exe, SDL3.dll, README.txt, licenses/
+  sdk/          runtime import library + header used to compile the game
+  translator/   recomp/ + tools/ (translator and install script)
+  python/       official embeddable Python
+  toolchain/    trimmed llvm-mingw: just what compiling and linking the game DLL needs
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import os
+import shutil
+import sys
+import zipfile
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+PROGRAMS = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")
+RUNTIME = os.path.join(ROOT, "build", "runtime")
+DIST = os.path.join(ROOT, "build", "dist")
+NAME = "BeanDreamsRecomp"
+
+# toolchain files, relative to the llvm-mingw root (found by tracing a game build; see docs)
+TOOLCHAIN_FILES = [
+    "LICENSE.TXT",
+    "bin/clang.exe", "bin/clang-23.exe", "bin/clang-target-wrapper.exe", "bin/x86_64-w64-mingw32-clang.exe",
+    "bin/ld.lld.exe", "bin/lld.exe",
+    "bin/libLLVM-23.dll", "bin/libclang-cpp.dll", "bin/libc++.dll", "bin/libunwind.dll",
+    "bin/mingw32-common.cfg", "bin/x86_64-w64-windows-gnu.cfg", "bin/x86_64-pc-windows-gnu.cfg",
+    "lib/clang/23/lib/windows/libclang_rt.builtins-x86_64.a",
+    # headers the generated code includes (bdr_cpu.h: stdint.h, setjmp.h)
+    "include/_mingw.h", "include/_mingw_mac.h", "include/_mingw_secapi.h", "include/corecrt.h",
+    "include/setjmp.h", "include/stddef.h", "include/stdint.h", "include/vadefs.h",
+    "include/_mingw_off_t.h", "include/sdks/_mingw_ddk.h",
+]
+TOOLCHAIN_DIRS = ["lib/clang/23/include"]   # compiler builtin headers (copied whole)
+TOOLCHAIN_LIBS = [  # x86_64-w64-mingw32/lib: what `clang -shared` links for the game DLL
+    "dllcrt2.o", "crtbegin.o", "crtend.o", "libmingw32.a", "libunwind.a", "libmoldname.a", "libmingwex.a",
+    "libmsvcrt.a", "libucrt.a", "libucrtbase.a", "libadvapi32.a", "libshell32.a", "libuser32.a", "libkernel32.a",
+]
+
+
+def newest(pattern: str) -> str:
+    c = sorted(glob.glob(pattern), reverse=True)
+    if not c:
+        raise SystemExit(f"not found: {pattern}")
+    return c[0]
+
+
+def copy(src: str, dst: str) -> None:
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mingw")
+    ap.add_argument("--python")
+    ap.add_argument("--sdl")
+    ap.add_argument("--version", default="0.2.0")
+    ap.add_argument("--no-zip", action="store_true")
+    args = ap.parse_args()
+
+    mingw = args.mingw or newest(os.path.join(PROGRAMS, "llvm-mingw-*-ucrt-x86_64"))
+    python = args.python or newest(os.path.join(PROGRAMS, "python-embed-*"))
+    sdl = args.sdl or newest(os.path.join(PROGRAMS, "SDL3-*"))
+    exe = os.path.join(RUNTIME, f"{NAME}.exe")
+    if not os.path.exists(exe):
+        raise SystemExit("run tools/build_runtime.py first")
+
+    out = os.path.join(DIST, NAME)
+    if os.path.exists(out):
+        shutil.rmtree(out)
+    os.makedirs(out)
+
+    copy(exe, os.path.join(out, f"{NAME}.exe"))
+    copy(os.path.join(RUNTIME, "SDL3.dll"), os.path.join(out, "SDL3.dll"))
+    angle_dlls = ["libEGL.dll", "libGLESv2.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll", "zlib1.dll"]
+    for dll in angle_dlls:
+        if os.path.exists(os.path.join(RUNTIME, dll)):
+            copy(os.path.join(RUNTIME, dll), os.path.join(out, dll))
+    shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(out, "sdk"))
+
+    tr = os.path.join(out, "translator")
+    for f in glob.glob(os.path.join(ROOT, "recomp", "*.py")):
+        copy(f, os.path.join(tr, "recomp", os.path.basename(f)))
+    for f in ("__init__.py", "analyze.py", "translate.py", "install_game.py"):
+        copy(os.path.join(ROOT, "tools", f), os.path.join(tr, "tools", f))
+
+    shutil.copytree(python, os.path.join(out, "python"), ignore=shutil.ignore_patterns("__pycache__"))
+
+    tc = os.path.join(out, "toolchain")
+    missing = []
+    for rel in TOOLCHAIN_FILES:
+        src = os.path.join(mingw, rel)
+        if os.path.exists(src):
+            copy(src, os.path.join(tc, rel))
+        else:
+            missing.append(rel)
+    for rel in TOOLCHAIN_DIRS:
+        shutil.copytree(os.path.join(mingw, rel), os.path.join(tc, rel))
+    for lib in TOOLCHAIN_LIBS:
+        src = os.path.join(mingw, "x86_64-w64-mingw32", "lib", lib)
+        if os.path.exists(src):
+            copy(src, os.path.join(tc, "x86_64-w64-mingw32", "lib", lib))
+        else:
+            missing.append(lib)
+    if missing:
+        print("note: not in this toolchain (skipped):", ", ".join(missing))
+
+    lic = os.path.join(out, "licenses")
+    copy(os.path.join(mingw, "LICENSE.TXT"), os.path.join(lic, "llvm-mingw.txt"))
+    copy(os.path.join(python, "LICENSE.txt"), os.path.join(lic, "python.txt"))
+    copy(os.path.join(sdl, "LICENSE.txt"), os.path.join(lic, "SDL3.txt"))
+    msys_lic = os.path.join(PROGRAMS, "angle-msys2", "ucrt64", "share", "licenses")
+    for name in ("angleproject", "libgcc", "libstdc++", "libwinpthread", "zlib"):
+        d = os.path.join(msys_lic, name)
+        for f in glob.glob(os.path.join(d, "*")):
+            copy(f, os.path.join(lic, f"{name}-{os.path.basename(f)}"))
+
+    with open(os.path.join(out, "README.txt"), "w", encoding="utf-8") as fh:
+        fh.write(README.format(version=args.version))
+
+    size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
+    print(f"packaged {out} ({size / 1e6:.0f} MB)")
+    if not args.no_zip:
+        zpath = os.path.join(DIST, f"{NAME}-{args.version}-windows-x64.zip")
+        with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+            for d, _, fs in os.walk(out):
+                for f in fs:
+                    full = os.path.join(d, f)
+                    z.write(full, os.path.relpath(full, DIST))
+        print(f"zipped {zpath} ({os.path.getsize(zpath) / 1e6:.0f} MB)")
+
+
+README = """Bean Dreams Recomp {version}
+=============================
+
+An unofficial native Windows port of the Android version of Bean Dreams, made by static
+recompilation. No game code or data is included: you need your own copy of the game's APK
+(Bean Dreams 4.8 for Android).
+
+Getting started
+1. Extract this folder anywhere you can write to (not Program Files).
+2. Run BeanDreamsRecomp.exe. The launcher opens.
+3. Click "Choose APK..." (or drop the APK on the window) and select your Bean Dreams APK. The
+   launcher copies it into the "game" folder, translates the game's ARM64 code to C and compiles
+   it on this PC with the bundled compiler. This takes a minute or two and only happens once.
+4. Press PLAY (or Enter).
+
+After installing, the launcher runs the game once in the background to take its title screen
+for the banner, and uses the game's icon from your APK for its windows. "Create desktop
+shortcut" on the Play page adds a shortcut with that icon that starts the game directly.
+
+Controls (keys are rebindable on the launcher's Controls page)
+- The bean bounces by itself; you steer it left and right.
+- Mouse: the left button is a finger (menus work like the touch screen).
+- Keyboard: Left/A and Right/D steer and move through menus, Up/Down move through menus,
+  Space/Enter select, Esc goes back / pauses.
+- Controllers use the game's own controller layout (the game shows a highlight around the
+  selected item): d-pad or left stick to steer and to pick worlds and levels, A to select,
+  B to go back, Start to pause. Rumble can be turned off.
+- World map: Y (or Z) zooms out to the overview and back in; zoomed out, either stick
+  pans the map (with a mouse, drag it). View (or Tab) or the trophy button shows achievements.
+- F11 or Alt+Enter: fullscreen. F12: screenshot (saved to the screenshots folder).
+  F3: speedrun timer.
+
+Settings (launcher pages, saved to bdr_settings.ini when you press Play or Save)
+- Window size (incl. 21:9 and 32:9), borderless or exclusive fullscreen, vsync.
+  The window position is remembered.
+- Renderer: Auto tries native OpenGL ES, then ANGLE (Direct3D 11).
+- Anti-aliasing (MSAA), render scale with smooth or crisp-pixel filtering.
+- Volume, hide mouse cursor, timer, achievement pop-ups, number of save backups,
+  Discord "Now playing" (needs your own Discord application ID).
+Game logic always runs at 60 updates per second, as on the phone; higher refresh rates
+just present frames more often.
+
+Saves and achievements
+- Saves: the launcher backs up your save each time you play and can restore a backup.
+- Achievements: earned achievements are listed in the launcher (from this port on).
+
+Not available
+- In-app purchases, ads, leaderboards and cloud saves.
+
+Files
+- game\\           your APK copy, the compiled game (bdr_game.dll) and saves (game\\save)
+- game\\bdr_runtime.log, game\\install.log   logs to include when reporting a problem
+- python\\, toolchain\\   bundled Python and compiler, used only to build the game
+
+Bean Dreams is (c) Kumobius. This project is not affiliated with or endorsed by Kumobius.
+Third-party licenses are in the licenses folder.
+"""
+
+if __name__ == "__main__":
+    sys.exit(main())
