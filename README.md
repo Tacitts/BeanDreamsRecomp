@@ -1,7 +1,8 @@
 # Bean Dreams Recompiled
 
-An unofficial native Windows and Linux port of the Android version of Bean Dreams. The game's ARM64
-code is statically recompiled to run as a native program, with no emulator.
+An unofficial native Windows and Linux port of the Android version of Bean Dreams, with an
+experimental macOS build. The game's ARM64 code is statically recompiled to run as a native program,
+with no emulator.
 
 You need your own copy of the game (the Bean Dreams 4.8 APK). No game files are included: the
 launcher translates the code from your APK on your own PC the first time you install it.
@@ -22,9 +23,10 @@ launcher translates the code from your APK on your own PC the first time you ins
 - Optional Discord "Now playing" status
 
 ## Getting started
-1. Download the release for your system (`windows-x64.zip` or `linux-x64.tar.gz`) and extract it
-   anywhere you can write to (on Windows, not Program Files).
-2. Run `BeanDreamsRecomp.exe` (Windows) or `./BeanDreamsRecomp` (Linux) to open the launcher.
+1. Download the release for your system (`windows-x64.zip`, `linux-x64.tar.gz` or `macos-arm64.zip`)
+   and extract it anywhere you can write to (on Windows, not Program Files).
+2. Run `BeanDreamsRecomp.exe` (Windows), `./BeanDreamsRecomp` (Linux) or `BeanDreamsRecomp.app` (macOS)
+   to open the launcher.
 3. Choose your Bean Dreams APK, or drag it onto the window. The launcher translates and compiles the
    game's code on your PC; this takes about half a minute and only happens once.
 4. Press Play.
@@ -34,6 +36,10 @@ Requirements:
 - Linux: 64-bit x86 with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3),
   OpenGL drivers, and Python 3 and clang from your package manager (`sudo apt install python3 clang`),
   which build the game from your APK.
+- macOS (experimental, untested on a real Mac so far): Apple Silicon and macOS 13 or newer, with
+  Apple's Command Line Tools (`xcode-select --install`). The app isn't signed by Apple: right-click it
+  and choose Open the first time. Your game, saves and settings go in
+  `~/Library/Application Support/BeanDreamsRecomp`.
 
 While playing: F11 or Alt+Enter toggles fullscreen, F12 takes a screenshot and F3 shows the speedrun
 timer. On the world map, Y (or Z) zooms out and back in, and View (or Tab) shows achievements.
@@ -72,7 +78,7 @@ Built on the work of:
   launcher's and overlay's text
 - [Python](https://www.python.org/): runs the translator (embeddable build included in Windows releases)
 - [ANGLE](https://chromium.googlesource.com/angle/angle): OpenGL ES on Direct3D 11 for drivers without
-  OpenGL ES (included in Windows releases)
+  OpenGL ES, and on Metal for macOS (included in Windows and macOS releases)
 - [Unicorn](https://www.unicorn-engine.org/): the reference CPU emulator the translator is tested against
 - [Ghidra](https://ghidra-sre.org/): used to study the game's code
 

@@ -211,7 +211,12 @@ jobs:
           # ANGLE from a Chromium snapshot (BSD licence)
           curl -fsSL -o chrome.zip "https://storage.googleapis.com/chromium-browser-snapshots/Mac_Arm/$CHROMIUM_REV/chrome-mac.zip"
           mkdir -p "$D/angle"
-          unzip -j -o chrome.zip '*/Libraries/libEGL.dylib' '*/Libraries/libGLESv2.dylib' -d "$D/angle"
+          unzip -Z1 chrome.zip | grep -E '/(libEGL|libGLESv2)\.dylib$' | tee angle-files.txt
+          for n in libEGL libGLESv2; do
+            f=$(grep -E "/$n\.dylib$" angle-files.txt | grep -v '\.dSYM/' | head -1)
+            [ -n "$f" ] || { echo "::error::$n.dylib not in the Chromium snapshot"; exit 1; }
+            unzip -j -o chrome.zip "$f" -d "$D/angle"
+          done
           curl -fsSL "https://chromium.googlesource.com/angle/angle/+/HEAD/LICENSE?format=TEXT" | base64 -d > "$D/angle/LICENSE"
 
       - name: Dependency check
