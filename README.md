@@ -15,7 +15,7 @@ launcher translates the code from your APK on your own PC the first time you ins
 - Render scale with smooth or crisp-pixel filtering, MSAA
 - Xbox controller using the game's own controller mode (highlighted menus, d-pad and stick to pick
   levels, stick panning on the world map), vibration, and a rebindable keyboard
-- All 31 achievements, with pop-ups and an achievements menu
+- All 31 achievements, with their icons, pop-ups and an achievements menu
 - Speedrun timer, PNG screenshots, automatic save backups with restore
 - A launcher for installing the game, settings, controls, saves, achievements and updates
 - Updates through the launcher, which keep your game, saves and settings
@@ -78,5 +78,8 @@ Built on the work of:
 
 ## License
 Licensed under the GNU General Public License v3.0 (see LICENSE).
+
+The achievement icons in `runtime/res/achievement-icons/` are © Kumobius and are not covered by
+the GPL.
 
 Bean Dreams is © Kumobius. This project isn't affiliated with or endorsed by Kumobius.
