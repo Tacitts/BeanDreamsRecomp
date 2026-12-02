@@ -78,8 +78,3 @@ Built on the work of:
 
 ## License
 Licensed under the GNU General Public License v3.0 (see LICENSE).
-
-The achievement icons in `runtime/res/achievement-icons/` are © Kumobius and are not covered by
-the GPL.
-
-Bean Dreams is © Kumobius. This project isn't affiliated with or endorsed by Kumobius.
