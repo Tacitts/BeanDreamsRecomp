@@ -458,7 +458,7 @@ int main(int argc, char **argv) {
     const char *so = NULL, *apk_in = NULL, *save_in = "bdr_save", *shot = NULL, *dll = NULL, *renderer_arg = NULL;
     struct { int frame; float x, y; int dur; } taps[32];
     int n_taps = 0, play = 0, vsync_set = 0, size_set = 0, scale_set = 0, frames = -1, headless = 0;
-    int test_shot_frame = -1, test_menu_frame = -1, n_pads = 0, step_hz = 60, grab = 0, grab_title_frame = -1, grab_rc = 1;
+    int test_shot_frame = -1, test_menu_frame = -1, test_toast_frame = -1, n_pads = 0, step_hz = 60, grab = 0, grab_title_frame = -1, grab_rc = 1;
     char grab_out[OS_PATH] = "";
     const char *test_save = NULL;
     int max_rate = 0;
@@ -522,6 +522,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--novsync")) { vsync = 0; vsync_set = 1; }
         else if (!strcmp(argv[i], "--test-screenshot") && i + 1 < argc) test_shot_frame = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--test-achievements") && i + 1 < argc) test_menu_frame = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--test-toast") && i + 1 < argc) test_toast_frame = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--test-save") && i + 1 < argc) test_save = argv[++i];
         else if (!strcmp(argv[i], "--max-rate") && i + 1 < argc) max_rate = atoi(argv[++i]);   /* tests: steps per second cap */
         else if (!strcmp(argv[i], "--step") && i + 1 < argc) step_hz = atoi(argv[++i]);   /* fixed step for tests */
@@ -753,6 +754,7 @@ int main(int argc, char **argv) {
         uint64_t frame_start = SDL_GetTicksNS();
         if (f == test_shot_frame) want_screenshot = 1;
         if (f == test_menu_frame) rt_features_achievements_open();
+        if (f == test_toast_frame) { rt_features_test_toast(0); rt_features_test_toast(5); }
         for (int k = 0; virtual_pad && k < n_pads; k++) {
             if (f != pads[k].frame && f != pads[k].frame + pads[k].dur) continue;
             int on = f == pads[k].frame;
@@ -776,7 +778,14 @@ int main(int argc, char **argv) {
                 case SDL_EVENT_GAMEPAD_ADDED: {   /* every controller works; rumble goes to the last one used */
                     SDL_Gamepad *pad = SDL_OpenGamepad(ev.gdevice.which);
                     if (pad && !rt_active_pad) rt_active_pad = pad;
-                    if (pad && !scripted) rt_features_toast("Controller connected");
+                    if (pad) {
+                        SDL_GamepadType t = SDL_GetGamepadType(pad);
+                        const char *name = SDL_GetGamepadName(pad);
+                        rt_log("controller connected: %s (type %d)", name ? name : "?", (int)t);
+                        if (rt_pad_is_playstation(t)) SDL_SetGamepadLED(pad, 0x40, 0xD0, 0x30);   /* bean green */
+                        if (!scripted) rt_features_toast(rt_pad_is_playstation(t) ? "PlayStation controller connected"
+                                                                                   : "Controller connected");
+                    }
                     break;
                 }
                 case SDL_EVENT_GAMEPAD_REMOVED: {

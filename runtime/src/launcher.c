@@ -848,7 +848,16 @@ static void page_gameplay(void) {
     hit(ex, y, ew, eh, H_EDIT);
 }
 
+static int pad_ps;   /* the last controller connected or pressed is a PlayStation one */
+
 static const char *pad_display(const char *n) {
+    static const struct { const char *sdl, *nice; } P[] = {
+        {"a", "Cross"}, {"b", "Circle"}, {"x", "Square"}, {"y", "Triangle"}, {"back", "Share / Create"},
+        {"start", "Options"}, {"guide", "PS"}, {"leftshoulder", "L1"}, {"rightshoulder", "R1"}, {"leftstick", "L3"},
+        {"rightstick", "R3"}, {"misc1", "Mic"}, {"touchpad", "Touchpad"},
+    };
+    if (pad_ps)
+        for (unsigned i = 0; i < sizeof P / sizeof *P; i++) if (!strcmp(n, P[i].sdl)) return P[i].nice;
     static const struct { const char *sdl, *nice; } M[] = {
         {"a", "A"}, {"b", "B"}, {"x", "X"}, {"y", "Y"}, {"back", "Back / View"}, {"start", "Start / Menu"},
         {"guide", "Guide"}, {"leftshoulder", "LB"}, {"rightshoulder", "RB"}, {"leftstick", "Left stick"},
@@ -875,8 +884,9 @@ static void page_controls(void) {
             const char *v = c == 0 ? opt.key1[a] : c == 1 ? opt.key2[a] : opt.pad[a];
             int id = H_CELL + a * 3 + c, cx = x + c0 + c * cw, cy = y + S_(4);
             if (c == 2 && a <= ACT_BACK) {   /* the game's own controller layout: fixed */
-                static const char *fixed[] = {"D-pad / stick ←", "D-pad / stick →", "A", "B"};
-                text(fixed[a], f_btn, C_DIM, cx, cy, cw - S_(10), rh - S_(8), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                static const char *fixed[] = {"D-pad / stick ←", "D-pad / stick →", "A", "B"},
+                                  *fixed_ps[] = {"D-pad / stick ←", "D-pad / stick →", "Cross", "Circle"};
+                text(pad_ps ? fixed_ps[a] : fixed[a], f_btn, C_DIM, cx, cy, cw - S_(10), rh - S_(8), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 continue;
             }
             int cap = capturing == a && capture_col == c;
@@ -893,8 +903,12 @@ static void page_controls(void) {
     text("Controller rumble", f_body, C_TEXT, x + S_(250), y, S_(170), S_(30), DT_SINGLELINE | DT_VCENTER);
     toggle(T_RUMBLE, x + S_(410), y + S_(3));
     y += S_(40);
-    note("Click a box, then press a key or button (right-click clears, Esc cancels). Controllers: d-pad or stick "
-         "to move and pick levels, A select, B back, Start pause; zoomed out, either stick pans the map.", y);
+    note(pad_ps ? "Click a box, then press a key or button (right-click clears, Esc cancels). Controllers: d-pad or "
+                  "stick to move and pick levels, Cross select, Circle back, Options pause; zoomed out, either stick "
+                  "pans the map."
+                : "Click a box, then press a key or button (right-click clears, Esc cancels). Controllers: d-pad or "
+                  "stick to move and pick levels, A select, B back, Start pause; zoomed out, either stick pans the map.",
+         y);
 }
 
 static void saves_reload(void) {
@@ -1458,8 +1472,16 @@ static void handle(const SDL_Event *e) {
             redraw();
         }
         break;
-    case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e->gdevice.which); break;
+    case SDL_EVENT_GAMEPAD_ADDED: {
+        SDL_Gamepad *gp = SDL_OpenGamepad(e->gdevice.which);
+        if (gp) { pad_ps = rt_pad_is_playstation(SDL_GetGamepadType(gp)); redraw(); }
+        break;
+    }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (pad_ps != rt_pad_is_playstation(SDL_GetGamepadTypeForID(e->gbutton.which))) {
+            pad_ps = !pad_ps;
+            redraw();
+        }
         if (capturing >= 0 && capture_col == 2) {
             const char *n = SDL_GetGamepadStringForButton((SDL_GamepadButton)e->gbutton.button);
             if (n) { snprintf(opt.pad[capturing], 32, "%s", n); end_capture(); }

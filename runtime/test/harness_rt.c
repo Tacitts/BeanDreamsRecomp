@@ -37,6 +37,7 @@ void bdr_hook_level_change(CPU *c) { (void)c; }
 void bdr_hook_level_complete(CPU *c) { (void)c; }
 void bdr_hook_map_islands(CPU *c) { (void)c; }
 int bdr_hook_can_unlock_island(CPU *c) { (void)c; return 0; }
+int bdr_hook_skip(CPU *c) { (void)c; return 0; }
 void bdr_hook_map_zoom(CPU *c) { (void)c; }
 void bdr_hook_achievements_pending(CPU *c) { (void)c; }
 static BdrEhFrame *eh_top;

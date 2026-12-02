@@ -12,6 +12,11 @@
 
 SDL_Gamepad *rt_active_pad;      /* set by the input code in main.c */
 
+/* 1 for a PlayStation controller (button labels Cross/Circle/Square/Triangle) */
+int rt_pad_is_playstation(int t) {
+    return t == SDL_GAMEPAD_TYPE_PS3 || t == SDL_GAMEPAD_TYPE_PS4 || t == SDL_GAMEPAD_TYPE_PS5;
+}
+
 static RtSettings S;
 static int timer_on;
 /* Timer runs on game time (logic steps), so it matches what the game simulates and pauses during
@@ -57,17 +62,20 @@ static const LevelInfo *find_level(const char *path) {
 
 /* ------------------------------------------------------------ toasts */
 
-typedef struct { char text[160]; uint64_t start; int ach; } Toast;   /* ach: achievement index or -1 */
+typedef struct { char text[160], sub[160]; uint64_t start; int ach; } Toast;   /* ach: achievement index or -1 */
 static Toast toasts[4];
 static int n_toasts;
 
-static void toast_add(const char *text, int ach) {
+static void toast_add2(const char *text, const char *sub, int ach) {   /* sub: a second, smaller line or NULL */
     if (n_toasts == 4) { memmove(toasts, toasts + 1, sizeof toasts[0] * 3); n_toasts = 3; }
     snprintf(toasts[n_toasts].text, sizeof toasts[0].text, "%s", text);
+    snprintf(toasts[n_toasts].sub, sizeof toasts[0].sub, "%s", sub ? sub : "");
     toasts[n_toasts].start = SDL_GetTicksNS();
     toasts[n_toasts].ach = ach;
     n_toasts++;
 }
+
+static void toast_add(const char *text, int ach) { toast_add2(text, NULL, ach); }
 
 void rt_features_toast(const char *text) { toast_add(text, -1); }
 
@@ -247,7 +255,8 @@ static void record_achievement(const char *id) {
     if (S.toasts) {
         char msg[160];
         snprintf(msg, sizeof msg, "Achievement unlocked: %s", rt_achievement_title(id));
-        toast_add(msg, achievement_index(id));
+        int a = achievement_index(id);
+        toast_add2(msg, a >= 0 ? ACHIEVEMENTS[a].description : NULL, a);
     }
 }
 
@@ -340,6 +349,10 @@ void bdr_hook_map_islands(CPU *c) {
     }
     *c = saved;
 }
+
+/* A void game function the port leaves out, e.g. LevelSelectController::ShowIapIsland (the Premium
+ * purchase prompt): returns at once. */
+int bdr_hook_skip(CPU *c) { (void)c; return 1; }
 
 /* LevelSelectController::CanUnlockIsland(island, opening): no for a Premium island while the island
  * before it is locked and not among the islands opening now; anything else is the game's own answer. */
@@ -480,6 +493,13 @@ static unsigned make_badge(int earned) {
 
 int rt_features_menu_open(void) { return menu_open; }
 
+/* tests: the pop-up for achievement `i`, as if it had just been earned */
+void rt_features_test_toast(int i) {
+    char msg[160];
+    snprintf(msg, sizeof msg, "Achievement unlocked: %s", ACHIEVEMENTS[i].title);
+    toast_add2(msg, ACHIEVEMENTS[i].description, i);
+}
+
 void rt_features_achievements_open(void) {
     int total;
     const RtAchievement *all = rt_achievements(&total);
@@ -574,7 +594,8 @@ static void draw_menu(int w, int h, float k) {
         float trk = MENU_ROWS * rh, th = trk * MENU_ROWS / total, ty = ry0 + (trk - th) * menu_top / (total - MENU_ROWS);
         rt_overlay_rect(px + pw - 14 * k, ty, 4 * k, th, 0.4f, 0.4f, 0.46f, 1);
     }
-    const char *hint = "Up/Down  scroll      B / Esc  close";
+    const char *hint = rt_active_pad && rt_pad_is_playstation(SDL_GetGamepadType(rt_active_pad))
+                           ? "Up/Down  scroll      Circle / Esc  close" : "Up/Down  scroll      B / Esc  close";
     float hw = rt_overlay_text_width(hint, 0.5f * k);
     rt_overlay_text(hint, px + (pw - hw) / 2, py + ph - 38 * k, 0.5f * k, 0.6f, 0.6f, 0.66f, 1);
 }
@@ -612,18 +633,25 @@ void rt_features_frame(int w, int h, float dt) {
         snprintf(line, sizeof line, "Level time %s", a);
         rt_overlay_text(line, 16 * k, 90 * k, 0.75f * k, 0.6f, 1, 0.6f, 1);
     }
+    float stack_y = 100 * k;
     for (int i = 0; i < n_toasts; i++) {
         float age = (float)((now - toasts[i].start) / 1e9);
         float alpha = age < 0.25f ? age / 0.25f : age > 3.5f ? (4.0f - age) / 0.5f : 1;
         unsigned icon = achievement_texture(toasts[i].ach);
         float iw = icon ? 40 * k : 0;   /* room for the achievement's icon */
-        float tw = rt_overlay_text_width(toasts[i].text, 0.7f * k) + 32 * k + iw;
-        /* below the game's HUD (top 90 px at 720p) */
-        float x = w - tw - 16 * k, y = (100 + i * 52) * k + (age < 0.25f ? (age - 0.25f) * 80 * k : 0);
-        rt_overlay_rect(x, y, tw, 42 * k, 0.08f, 0.12f, 0.2f, 0.85f * alpha);
-        rt_overlay_rect(x, y, 5 * k, 42 * k, 0.4f, 0.85f, 0.3f, alpha);
-        if (icon) rt_overlay_quad(icon, x + 12 * k, y + 4 * k, 34 * k, 34 * k, 0, 0, 1, 1, 1, 1, 1, alpha);
+        int two = toasts[i].sub[0] != 0;   /* a second line: the achievement's description */
+        float tw = rt_overlay_text_width(toasts[i].text, 0.7f * k);
+        if (two) tw = SDL_max(tw, rt_overlay_text_width(toasts[i].sub, 0.55f * k));
+        tw += 32 * k + iw;
+        float th = (two ? 62 : 42) * k;
+        /* below the game's HUD (top 90 px at 720p), stacked */
+        float x = w - tw - 16 * k, y = stack_y + (age < 0.25f ? (age - 0.25f) * 80 * k : 0);
+        stack_y += th + 10 * k;
+        rt_overlay_rect(x, y, tw, th, 0.08f, 0.12f, 0.2f, 0.85f * alpha);
+        rt_overlay_rect(x, y, 5 * k, th, 0.4f, 0.85f, 0.3f, alpha);
+        if (icon) rt_overlay_quad(icon, x + 12 * k, y + (th - 34 * k) / 2, 34 * k, 34 * k, 0, 0, 1, 1, 1, 1, 1, alpha);
         rt_overlay_text(toasts[i].text, x + 18 * k + iw, y + 8 * k, 0.7f * k, 1, 1, 1, alpha);
+        if (two) rt_overlay_text(toasts[i].sub, x + 18 * k + iw, y + 36 * k, 0.55f * k, 0.78f, 0.82f, 0.88f, alpha);
     }
     rt_overlay_end();
 }

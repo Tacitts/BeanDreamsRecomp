@@ -134,7 +134,7 @@ int rt_game_needs_rebuild(void);        /* installed with an older translator */
 int rt_launcher_run(void);          /* 1 = Play pressed */
 int rt_install_cli(const char *apk);  /* installer without the window; returns exit code */
 void rt_log_set_path(const char *path);
-#define BDR_TRANSLATOR_VERSION 5         /* must match tools/install_game.py */
+#define BDR_TRANSLATOR_VERSION 6         /* must match tools/install_game.py */
 
 /* images (image.c): 32-bit BGRA, straight alpha, rows top-down */
 typedef struct { int w, h; uint8_t *px; } RtImage32;
@@ -190,11 +190,13 @@ int rt_saves_restore(const char *name);
 void rt_features_init(const RtSettings *s, int win_w, int win_h);
 void rt_features_frame(int win_w, int win_h, float dt);    /* draws timer / toasts after the game frame */
 void rt_features_toast(const char *text);
+int rt_pad_is_playstation(int sdl_gamepad_type);
 void rt_features_toggle_timer(void);
 void rt_features_step(float dt);                /* one game logic step happened */
 void rt_features_screenshot(int w, int h);
 void rt_features_shutdown(void);
 enum { RT_MENU_CLOSE, RT_MENU_UP, RT_MENU_DOWN, RT_MENU_PAGE_UP, RT_MENU_PAGE_DOWN };
+void rt_features_test_toast(int i);              /* tests: an achievement pop-up */
 void rt_features_achievements_open(void);       /* the in-game achievements menu */
 int rt_features_menu_open(void);
 void rt_features_menu_input(int cmd);

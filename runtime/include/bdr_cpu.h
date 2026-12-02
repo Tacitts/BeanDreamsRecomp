@@ -56,6 +56,7 @@ void bdr_hook_achievements_pending(CPU *c);  /* ZAchievement::AndroidAchievement
 void bdr_hook_level_complete(CPU *c);
 int bdr_hook_can_unlock_island(CPU *c);  /* App::LevelSelectController::CanUnlockIsland(island, opening): 1 = answered */
 void bdr_hook_map_islands(CPU *c);
+int bdr_hook_skip(CPU *c);              /* return hook: the guest function does nothing */
 void bdr_hook_map_zoom(CPU *c);           /* App::LevelSelectCameraController::SetZoomLevel(type, animate) */     /* App::BeanGameManager::OnLevelComplete(...) */
 void bdr_write_sysreg(CPU *c, uint32_t key, uint64_t v);
 

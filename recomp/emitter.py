@@ -40,6 +40,8 @@ RETURN_HOOKS = {
     # world map: a Premium island opens only after the island before it
     "_ZNK3App21LevelSelectController15CanUnlockIslandEPNS_20LevelSelectIslandBoxERNSt6__ndk16vectorIS2_NS3_9allocatorIS2_EEEE":
         "bdr_hook_can_unlock_island",
+    # world map: no Premium purchase prompt (Premium is always owned)
+    "_ZN3App21LevelSelectController13ShowIapIslandEPNS_20LevelSelectIslandBoxE": "bdr_hook_skip",
 }
 
 # libgcc unwinder entry points that finish with __builtin_eh_return: their epilogue sets sp and
