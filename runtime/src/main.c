@@ -227,6 +227,21 @@ static void release_zoom_button(void) {
     }
 }
 
+/* After a level, the summary's jump tips ("now try 5 jumps") wait for "tap to continue" and ignore
+ * controller and keys. While the summary is up, Accept also taps an empty spot at the left edge. */
+static int summary_release_in;
+
+static void tap_summary(void) {
+    if (!rt_features_level_complete() || summary_release_in) return;
+    pointer_event("NativePointerDown", 15, game_w * 0.03f, game_h * 0.5f);
+    summary_release_in = 3;
+}
+
+static void release_summary_tap(void) {
+    if (summary_release_in && --summary_release_in == 0)
+        pointer_event("NativePointerUp", 15, game_w * 0.03f, game_h * 0.5f);
+}
+
 /* Looking around the world map with the right stick: on a phone you drag the map with a finger, so the
  * stick drives a simulated finger drag (it starts moving in the same frame it touches down, so the game
  * sees a pan, never a tap on an island). */
@@ -331,7 +346,7 @@ static void action(int a, int down) {
     switch (a) {
     case ACT_LEFT: game_key(AK_LEFT, down); break;
     case ACT_RIGHT: game_key(AK_RIGHT, down); break;
-    case ACT_TAP: game_key(AK_CENTER, down); break;
+    case ACT_TAP: game_key(AK_CENTER, down); if (down) tap_summary(); break;
     case ACT_BACK: game_key(AK_BACK, down); break;
     case ACT_ZOOM: if (down) press_zoom_button(); break;
     case ACT_ACHIEVEMENTS: if (down) open_achievements(); break;
@@ -752,6 +767,7 @@ int main(int argc, char **argv) {
                     dpad_mode = 1;
                     /* the game's own controller layout, plus the rebindable PC extras (fullscreen, screenshot, timer) */
                     game_key(pad_key((SDL_GamepadButton)ev.gbutton.button), down);
+                    if (down && ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) tap_summary();
                     for (int a = ACT_BACK + 1; a < ACT_COUNT; a++)
                         if (bind_pad[a] != SDL_GAMEPAD_BUTTON_INVALID && bind_pad[a] == ev.gbutton.button) action(a, down);
                     break;
@@ -770,17 +786,31 @@ int main(int argc, char **argv) {
                         if (st[i] > 0) game_key(i ? AK_DOWN : AK_RIGHT, 0);
                         st[i] = 0;
                     } else if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-                        int horiz = ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX;
-                        int v = ev.gaxis.value, *cur = stick_of(ev.gaxis.which) + (horiz ? 0 : 1), dir = *cur;
-                        if (v < -16000 || v > 16000) { rt_active_pad = SDL_GetGamepadFromID(ev.gaxis.which); dpad_mode = 1; }
-                        if (v < -16000) dir = -1; else if (v > 16000) dir = 1; else if (v > -8000 && v < 8000) dir = 0;
-                        if (dir != *cur) {
-                            int neg = horiz ? AK_LEFT : AK_UP, pos = horiz ? AK_RIGHT : AK_DOWN;
-                            if (*cur < 0) game_key(neg, 0);
-                            if (*cur > 0) game_key(pos, 0);
-                            *cur = dir;
-                            if (dir < 0) game_key(neg, 1);
-                            if (dir > 0) game_key(pos, 1);
+                        /* Both axes are judged together. Up/Down only count when the stick points mostly up or
+                         * down: a sideways push that drifts upward must not press Up, which some levels (riding
+                         * a monster) use to jump. */
+                        SDL_Gamepad *gp = SDL_GetGamepadFromID(ev.gaxis.which);
+                        int x = gp ? SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX) : 0;
+                        int y = gp ? SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTY) : 0;
+                        if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) x = ev.gaxis.value; else y = ev.gaxis.value;
+                        int ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+                        if (ax > 16000 || ay > 16000) { rt_active_pad = gp; dpad_mode = 1; }
+                        int *cur = stick_of(ev.gaxis.which);
+                        int want[2] = {cur[0], cur[1]};
+                        /* horizontal: on past half-way, off near the centre */
+                        if (ax > 16000) want[0] = x < 0 ? -1 : 1; else if (ax < 8000) want[0] = 0;
+                        /* vertical: on past half-way and at least twice the sideways push (within ~27 degrees of
+                         * straight up or down), off once it falls back or the push turns sideways */
+                        if (ay > 16000 && ay >= 2 * ax) want[1] = y < 0 ? -1 : 1;
+                        else if (ay < 8000 || ay < ax) want[1] = 0;
+                        for (int i = 0; i < 2; i++) {
+                            if (want[i] == cur[i]) continue;
+                            int neg = i ? AK_UP : AK_LEFT, pos = i ? AK_DOWN : AK_RIGHT;
+                            if (cur[i] < 0) game_key(neg, 0);
+                            if (cur[i] > 0) game_key(pos, 0);
+                            cur[i] = want[i];
+                            if (want[i] < 0) game_key(neg, 1);
+                            if (want[i] > 0) game_key(pos, 1);
                         }
                     }
                     break;
@@ -830,6 +860,7 @@ int main(int argc, char **argv) {
         }
         rt_platform_frame(entry);
         release_zoom_button();
+        release_summary_tap();
         {   /* the achievements menu just opened: let go of everything the game was holding */
             static int menu_was_open;
             int open = rt_features_menu_open();
