@@ -2,9 +2,13 @@
 
 Usage: python -I tools/install_game.py <bean-dreams.apk> --game DIR --toolchain DIR --sdk DIR [-j N]
 
-  --game       output folder (gets bean-dreams.apk, libKumoGame.so, bdr_game.dll, install.json)
-  --toolchain  llvm-mingw root (bin/x86_64-w64-mingw32-clang.exe)
-  --sdk        runtime SDK folder (include/bdr_cpu.h, libbdr.dll.a)
+  --game       output folder (gets bean-dreams.apk, libKumoGame.so, the game library, install.json)
+  --toolchain  Windows: llvm-mingw root (bin/x86_64-w64-mingw32-clang.exe). Linux / macOS: a folder
+               with bin/clang, or empty to use `clang` from PATH (or $CC)
+  --sdk        runtime SDK folder (include/bdr_cpu.h; on Windows also libbdr.dll.a)
+
+The game library is bdr_game.dll (Windows), bdr_game.so (Linux) or bdr_game.dylib (macOS). On
+Linux and macOS it leaves the runtime's functions undefined; they come from the executable.
 
 Progress for the launcher is printed as lines:  @@ <percent> <message>
 The last line is "@@ 100 done" on success; errors are printed as "@@error <message>".
@@ -26,12 +30,32 @@ sys.path.insert(0, ROOT)
 from recomp import apk as apkmod, elf, levels  # noqa: E402
 from recomp.emitter import Program, c_ident, fname  # noqa: E402
 
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+GAME_LIB = "bdr_game.dll" if IS_WIN else "bdr_game.dylib" if IS_MAC else "bdr_game.so"
+# exported from the game library; the runtime finds them by name
+EXPORT = ('#if defined(_WIN32)\n#define BDR_EXPORT __declspec(dllexport)\n#else\n'
+          '#define BDR_EXPORT __attribute__((visibility("default")))\n#endif\n')
 TRANSLATOR_VERSION = 4   # must match BDR_TRANSLATOR_VERSION in runtime/src/rt.h (2: entry hooks for extras)
 KNOWN_BUILDS = {
     "1ec34a5353c9b6f4f94def79d651793b40f006ee68fbe2189aa204c742e832ec": "Bean Dreams 4.8 (Android, arm64)",
 }
-GEN_FLAGS = ["-O2", "-ffp-contract=off", "-Wno-unused-label", "-Wno-unused-variable"]
+GEN_FLAGS = ["-O2", "-ffp-contract=off", "-Wno-unused-label", "-Wno-unused-variable"] + ([] if IS_WIN else ["-fPIC"])
 PER_FILE = 400
+
+
+def find_compiler(toolchain: str) -> str:
+    if IS_WIN:
+        cc = os.path.join(toolchain, "bin", "x86_64-w64-mingw32-clang.exe")
+        if not os.path.exists(cc):
+            fail(f"compiler not found at {cc}")
+        return cc
+    if toolchain and os.path.exists(os.path.join(toolchain, "bin", "clang")):
+        return os.path.join(toolchain, "bin", "clang")
+    cc = os.environ.get("CC") or shutil.which("clang")
+    if not cc:
+        fail("Clang was not found. Install it with your package manager (for example: sudo apt install clang).")
+    return cc
 
 
 def progress(pct: float, msg: str) -> None:
@@ -66,10 +90,11 @@ def translate(data: bytes, gen: str, on_progress) -> int:
     with open(os.path.join(gen, "bdr_table.c"), "w", encoding="utf-8") as fh:
         fh.write(prelude)
         fh.write("typedef struct { uint64_t addr; bdr_fn fn; } bdr_entry;\n")
+        fh.write(EXPORT)
         fh.write("uint64_t bdr_image_base;\n")
-        fh.write("__declspec(dllexport) void bdr_set_image_base(uint64_t base) { bdr_image_base = base; }\n")
-        fh.write(f"__declspec(dllexport) const unsigned bdr_function_count = {len(starts)};\n")
-        fh.write("__declspec(dllexport) const bdr_entry bdr_function_table[] = {\n")
+        fh.write("BDR_EXPORT void bdr_set_image_base(uint64_t base) { bdr_image_base = base; }\n")
+        fh.write(f"BDR_EXPORT const unsigned bdr_function_count = {len(starts)};\n")
+        fh.write("BDR_EXPORT const bdr_entry bdr_function_table[] = {\n")
         fh.writelines(f"  {{0x{s:x}ull, {fname(s)}}},\n" for s in starts)
         fh.write("};\n")
     st = prog.stats
@@ -128,9 +153,7 @@ def main() -> None:
     os.makedirs(obj, exist_ok=True)
     for f in os.listdir(obj):
         os.remove(os.path.join(obj, f))
-    cc = os.path.join(args.toolchain, "bin", "x86_64-w64-mingw32-clang.exe")
-    if not os.path.exists(cc):
-        fail(f"compiler not found at {cc}")
+    cc = find_compiler(args.toolchain)
     inc = ["-I", os.path.join(args.sdk, "include"), "-I", gen]
     sources = sorted(f for f in os.listdir(gen) if f.endswith(".c"))
     done = 0
@@ -150,9 +173,15 @@ def main() -> None:
             progress(20 + 75 * done / len(sources), f"Compiling ({done}/{len(sources)})")
 
     progress(96, "Linking")
-    dll = os.path.join(game, "bdr_game.dll")
+    dll = os.path.join(game, GAME_LIB)
     objs = [os.path.join(obj, s[:-2] + ".o") for s in sources]
-    r = subprocess.run([cc, "-shared", "-o", dll, *objs, "-L", args.sdk, "-lbdr"],
+    if IS_WIN:
+        link = [cc, "-shared", "-o", dll, *objs, "-L", args.sdk, "-lbdr"]
+    elif IS_MAC:
+        link = [cc, "-dynamiclib", "-undefined", "dynamic_lookup", "-o", dll, *objs]
+    else:
+        link = [cc, "-shared", "-o", dll, *objs]
+    r = subprocess.run(link,
                        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode:
         fail(f"linking failed: {r.stderr.strip()[:800]}")

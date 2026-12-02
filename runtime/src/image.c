@@ -176,6 +176,28 @@ int rt_make_shortcut(const char *folder) {
     IShellLinkW_Release(sl);
     return ok;
 }
+#elif defined(__APPLE__)
+int rt_make_shortcut(const char *folder) { (void)folder; return 0; }   /* macOS: the .app is the shortcut */
 #else
-int rt_make_shortcut(const char *folder) { (void)folder; return 0; }   /* Linux/macOS: later */
+/* Linux: "bean-dreams-recomp.desktop" in `folder` (NULL = ~/.local/share/applications, the applications
+ * menu) that opens the launcher, with the game's icon from the player's APK. */
+int rt_make_shortcut(const char *folder) {
+    char dir[OS_PATH], path[OS_PATH], icon[OS_PATH];
+    if (folder) snprintf(dir, sizeof dir, "%s", folder);
+    else {
+        const char *data = SDL_getenv("XDG_DATA_HOME"), *home = SDL_getenv("HOME");
+        if (data && *data) os_join(dir, sizeof dir, data, "applications", NULL);
+        else if (home) os_join(dir, sizeof dir, home, ".local", "share", "applications", NULL);
+        else return 0;
+    }
+    os_mkdir(dir);
+    os_join(path, sizeof path, dir, "bean-dreams-recomp.desktop", NULL);
+    os_join(icon, sizeof icon, os_game_dir(), "icon.png", NULL);
+    char text[4 * OS_PATH];
+    int n = snprintf(text, sizeof text,
+                     "[Desktop Entry]\nType=Application\nName=Bean Dreams\nComment=Bean Dreams launcher\n"
+                     "Exec=\"%s\"\nPath=%s\nIcon=%s\nTerminal=false\nCategories=Game;\n",
+                     os_exe_path(), os_exe_dir(), icon);
+    return n > 0 && os_write_file(path, text, (size_t)n);
+}
 #endif

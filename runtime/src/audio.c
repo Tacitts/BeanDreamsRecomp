@@ -194,7 +194,7 @@ void rt_audio_load_sound(const char *name, const char *path) {
     Clip clip;
     if (!load_clip(path, &clip)) return;
     if (mix_lock) SDL_LockMutex(mix_lock);
-    sounds[n_sounds].name = _strdup(name);
+    sounds[n_sounds].name = SDL_strdup(name);
     sounds[n_sounds].clip = clip;
     n_sounds++;
     if (mix_lock) SDL_UnlockMutex(mix_lock);

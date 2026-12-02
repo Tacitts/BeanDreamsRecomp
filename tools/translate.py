@@ -61,7 +61,9 @@ def main() -> None:
         fh.write(PRELUDE)
         fh.write("typedef struct { uint64_t addr; bdr_fn fn; } bdr_entry;\n")
         # The table and the image base live in the game DLL; the runtime finds them by name.
-        fh.write("#ifdef BDR_FREESTANDING\n#define BDR_EXPORT\n#else\n#define BDR_EXPORT __declspec(dllexport)\n#endif\n")
+        fh.write("#if defined(BDR_FREESTANDING)\n#define BDR_EXPORT\n#elif defined(_WIN32)\n"
+                 "#define BDR_EXPORT __declspec(dllexport)\n#else\n"
+                 "#define BDR_EXPORT __attribute__((visibility(\"default\")))\n#endif\n")
         fh.write("uint64_t bdr_image_base;\n")
         fh.write("BDR_EXPORT void bdr_set_image_base(uint64_t base) { bdr_image_base = base; }\n")
         fh.write(f"BDR_EXPORT const unsigned bdr_function_count = {len(starts)};\n")

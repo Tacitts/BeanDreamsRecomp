@@ -751,8 +751,12 @@ static void page_play(void) {
     text("Your own Bean Dreams APK (version 4.8 for Android), or drop it on this window.", f_small, C_DIM,
          x + S_(246), y, w - S_(246), S_(32), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     y += S_(44);
+#if defined(_WIN32) || defined(__linux__)
 #ifdef _WIN32
     button(H_SHORTCUT, "Create desktop shortcut", x, y, S_(230), S_(32), inst && !busy, 0);
+#else
+    button(H_SHORTCUT, "Add to applications menu", x, y, S_(230), S_(32), inst && !busy, 0);
+#endif
     text("Opens this launcher, with the game's own icon.", f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32),
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 #endif
@@ -1180,7 +1184,13 @@ static void click(int id, int mx) {
     else if (id == H_SAVE) { save_settings(); say("Settings saved"); }
     else if (id == H_QUIT) { if (confirm_quit()) quit(); }
     else if (id == H_INSTALL) choose_apk();
-    else if (id == H_SHORTCUT) say(rt_make_shortcut(NULL) ? "Shortcut created on your desktop" : "The shortcut could not be created");
+    else if (id == H_SHORTCUT) say(rt_make_shortcut(NULL) ?
+#ifdef _WIN32
+        "Shortcut created on your desktop"
+#else
+        "Added to your applications menu"
+#endif
+        : "The shortcut could not be created");
     else if (id == H_EDIT) set_edit_focus(1);
     else if (id >= H_DROP && id < H_DROP + D_COUNT) {
         Hit r = hit_rect(id);
