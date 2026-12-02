@@ -193,7 +193,11 @@ int os_run(const char *const *argv, const char *cwd, void (*line)(void *ctx, con
     if (cwd) SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, cwd);
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
     SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
-    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);   /* no console window */
+#ifdef _WIN32
+    /* no console window. Elsewhere a background child is never reaped: SDL then polls kill(pid, 0), which
+     * keeps succeeding on the zombie, so waiting would never end (and the exit code would always be 0). */
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+#endif
     SDL_Process *p = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     if (!p) return -1;
