@@ -1,6 +1,6 @@
-# Builds the launcher for Windows and Linux on every push and pull request; a tag like v0.3.0 also
-# publishes a release with the Windows .zip and the Linux .tar.gz. No game files are involved:
-# players install the game from their own APK.
+# Builds the launcher for Windows, Linux and (experimental) macOS on every push and pull request; a tag
+# like v0.3.0 also publishes a release with the Windows .zip, the Linux .tar.gz and the macOS .zip.
+# No game files are involved: players install the game from their own APK.
 #
 # Optional repository secret GAME_ICON_ICO_BASE64: the game's icon as a base64 .ico, for the exe's
 # icon (make it locally with tools/build_runtime.py --icon-apk, from build/rt_gen/game_icon.ico).
@@ -171,9 +171,84 @@ jobs:
           name: BeanDreamsRecomp-windows-x64
           path: build/dist/*.zip
 
+  macos:   # experimental: Apple Silicon, macOS 13+
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      FFMPEG_SRC: https://ffmpeg.org/releases/ffmpeg-8.1.tar.xz
+      CHROMIUM_REV: "1759756"   # Chromium snapshot that ANGLE (libEGL/libGLESv2, Metal backend) comes from
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache dependencies
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/deps
+          key: macos-arm64-sdl${{ env.SDL_VERSION }}-ffmpeg81-chromium${{ env.CHROMIUM_REV }}-v1
+
+      - name: Build dependencies (SDL3, minimal FFmpeg, ANGLE)
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          D="${{ runner.temp }}/deps"; mkdir -p "$D"
+          brew install ninja
+          # SDL3
+          curl -fsSL -o sdl.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz"
+          tar xf sdl.tar.gz
+          cmake -S "SDL3-$SDL_VERSION" -B sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_INSTALL_PREFIX="$D/sdl3" -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build sdl-build && cmake --install sdl-build
+          # FFmpeg: only what the game's media needs (AAC audio, H.264 video, MP4/M4A files), LGPL
+          curl -fsSL -o ff.tar.xz "$FFMPEG_SRC"
+          tar xf ff.tar.xz
+          (cd ffmpeg-8.1 && ./configure --prefix="$D/ffmpeg" --install-name-dir=@rpath --enable-shared --disable-static \
+            --disable-programs --disable-doc --disable-network --disable-autodetect --disable-everything \
+            --disable-avdevice --disable-avfilter --enable-swresample --enable-swscale \
+            --enable-decoder=aac,h264 --enable-parser=aac,h264 --enable-demuxer=mov \
+            && make -j"$(sysctl -n hw.ncpu)" && make install)
+          cp ffmpeg-8.1/COPYING.LGPLv2.1 "$D/ffmpeg/LICENSE.txt"
+          # ANGLE from a Chromium snapshot (BSD licence)
+          curl -fsSL -o chrome.zip "https://storage.googleapis.com/chromium-browser-snapshots/Mac_Arm/$CHROMIUM_REV/chrome-mac.zip"
+          mkdir -p "$D/angle"
+          unzip -j -o chrome.zip '*/Libraries/libEGL.dylib' '*/Libraries/libGLESv2.dylib' -d "$D/angle"
+          curl -fsSL "https://chromium.googlesource.com/angle/angle/+/HEAD/LICENSE?format=TEXT" | base64 -d > "$D/angle/LICENSE"
+
+      - name: Dependency check
+        run: |
+          D="${{ runner.temp }}/deps"
+          ls -l "$D/angle" "$D/ffmpeg/lib" "$D/sdl3/lib"
+          otool -L "$D/angle/libEGL.dylib" "$D/angle/libGLESv2.dylib" "$D/ffmpeg/lib/libavcodec.dylib"
+          clang -o gles_check .github/ci/gles_check.c -I"$D/sdl3/include" -L"$D/sdl3/lib" -lSDL3 -Wl,-rpath,"$D/sdl3/lib"
+          ./gles_check "$D/angle" || echo "::warning::no OpenGL ES context through ANGLE on this runner"
+
+      - name: Version
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v=0.0.0; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: |
+          D="${{ runner.temp }}/deps"
+          python3 -I tools/build_runtime.py --sdl "$D/sdl3" --ffmpeg "$D/ffmpeg" --angle "$D/angle" --version ${{ steps.ver.outputs.version }}
+          otool -L build/runtime/BeanDreamsRecomp
+          # loads every bundled library and exits (no game needed)
+          ./build/runtime/BeanDreamsRecomp --apply-update /nonexistent.zip || true
+
+      - name: Package
+        run: |
+          D="${{ runner.temp }}/deps"
+          python3 -I tools/package.py --sdl "$D/sdl3" --ffmpeg "$D/ffmpeg" --angle "$D/angle" --version ${{ steps.ver.outputs.version }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BeanDreamsRecomp-macos-arm64
+          path: build/dist/*.zip
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4

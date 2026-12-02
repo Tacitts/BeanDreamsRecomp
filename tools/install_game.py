@@ -54,6 +54,8 @@ def find_compiler(toolchain: str) -> str:
         return os.path.join(toolchain, "bin", "clang")
     cc = os.environ.get("CC") or shutil.which("clang")
     if not cc:
+        if IS_MAC:
+            fail("Clang was not found. Install Apple's Command Line Tools (run xcode-select --install in Terminal).")
         fail("Clang was not found. Install it with your package manager (for example: sudo apt install clang).")
     return cc
 

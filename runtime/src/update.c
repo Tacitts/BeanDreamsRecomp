@@ -224,6 +224,17 @@ static int SDLCALL watch_thread(void *arg) {
 }
 
 int rt_update_download_and_apply(const RtUpdate *u, void (*progress)(int pct, void *ctx), void *ctx, char *err, size_t cap) {
+#ifdef __APPLE__
+    /* an .app can't safely replace itself (macOS may run it from a read-only copy): open the release page,
+     * where the player downloads the new app. The player's files are in Application Support and stay. */
+    (void)progress; (void)ctx;
+    char page[256];
+    snprintf(page, sizeof page, "https://github.com/%s/releases/tag/%s", UPDATE_REPO, u->latest);
+    SDL_OpenURL(page);
+    set_err(err, cap, "The download page opened in your browser. Replace the app with the new one; your game, "
+                      "saves and settings are kept.");
+    return 0;
+#endif
     char dir[OS_PATH], zip[OS_PATH], curl[OS_PATH];
     os_join(dir, sizeof dir, os_exe_dir(), "update", NULL);
     os_mkdir(dir);

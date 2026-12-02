@@ -126,6 +126,10 @@ static int run_script(const char *script, const char *const *args, const char *l
     int code = os_run(argv, os_exe_dir(), script_line, &c, NULL);
 #ifdef _WIN32
     if (code < 0) snprintf(last_error, sizeof last_error, "Could not start %s.", python);
+#elif defined(__APPLE__)
+    if (code < 0)
+        snprintf(last_error, sizeof last_error, "Python 3 was not found. Install Apple's Command Line Tools (run "
+                                                "xcode-select --install in Terminal), then try again.");
 #else
     if (code < 0)
         snprintf(last_error, sizeof last_error, "Python 3 was not found. Install python3 and clang with your package "
@@ -1226,7 +1230,7 @@ static void click(int id, int mx) {
     else if (id == H_BACKUP) { rt_saves_backup(0); saves_reload(); say("Backed up"); }
     else if (id == H_FOLDER) { char p[OS_PATH]; os_open_folder(game_path(p, "save-backups")); }
     else if (id == H_OPEN_GAME) os_open_folder(os_game_dir());
-    else if (id == H_OPEN_SHOTS) { char p[OS_PATH]; os_open_folder(os_join(p, sizeof p, os_exe_dir(), "screenshots", NULL)); }
+    else if (id == H_OPEN_SHOTS) { char p[OS_PATH]; os_open_folder(os_join(p, sizeof p, os_data_dir(), "screenshots", NULL)); }
     else if (id == H_OPEN_LOG) {
         char p[OS_PATH];
         if (os_exists(game_path(p, "bdr_runtime.log"))) os_open_file(p); else say("No log yet: it is written when you play");
