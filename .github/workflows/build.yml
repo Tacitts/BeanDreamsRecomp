@@ -211,7 +211,12 @@ jobs:
           # ANGLE from a Chromium snapshot (BSD licence)
           curl -fsSL -o chrome.zip "https://storage.googleapis.com/chromium-browser-snapshots/Mac_Arm/$CHROMIUM_REV/chrome-mac.zip"
           mkdir -p "$D/angle"
-          unzip -Z1 chrome.zip | grep -E '/(libEGL|libGLESv2)\.dylib$' | tee angle-files.txt
+          unzip -Z1 chrome.zip > chrome-files.txt
+          grep -E '/(libEGL|libGLESv2)\.dylib$' chrome-files.txt > angle-files.txt || {
+            echo "::error::no ANGLE dylibs in the snapshot; libraries in it:"
+            grep -iE 'egl|gles|angle|swiftshader|\.dylib$' chrome-files.txt | head -60
+            exit 1
+          }
           for n in libEGL libGLESv2; do
             f=$(grep -E "/$n\.dylib$" angle-files.txt | grep -v '\.dSYM/' | head -1)
             [ -n "$f" ] || { echo "::error::$n.dylib not in the Chromium snapshot"; exit 1; }
