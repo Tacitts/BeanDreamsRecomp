@@ -291,6 +291,30 @@ static void open_achievements(void) {
 /* While the achievements menu is open it gets the input instead of the game. Returns 1 when the event
  * was used here. A mouse button held from pressing the game's trophy button still gets its release. */
 static int menu_stick;
+/* A held D-pad direction, shoulder button or stick keeps scrolling the achievements menu, like a
+ * held key: after MENU_REPEAT_DELAY ms, one step every MENU_REPEAT_EVERY ms. */
+#define MENU_REPEAT_DELAY 350
+#define MENU_REPEAT_EVERY 60
+static int menu_held = -1, menu_held_button = -1;   /* RT_MENU_* being repeated, and the button holding it */
+static Uint64 menu_next_repeat;
+
+static void menu_hold(int input, int button) {
+    rt_features_menu_input(input);
+    menu_held = input;
+    menu_held_button = button;
+    menu_next_repeat = SDL_GetTicks() + MENU_REPEAT_DELAY;
+}
+
+static void menu_release(void) { menu_held = menu_held_button = -1; }
+
+static void menu_repeat(void) {
+    if (menu_held < 0) return;
+    if (!rt_features_menu_open()) { menu_release(); return; }
+    Uint64 now = SDL_GetTicks();
+    if (now < menu_next_repeat) return;
+    rt_features_menu_input(menu_held);
+    menu_next_repeat = now + MENU_REPEAT_EVERY;
+}
 static int menu_event(const SDL_Event *ev, int mouse_down) {
     switch (ev->type) {
     case SDL_EVENT_KEY_DOWN: {
@@ -307,21 +331,26 @@ static int menu_event(const SDL_Event *ev, int mouse_down) {
     case SDL_EVENT_KEY_UP: return 1;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         switch (ev->gbutton.button) {
-        case SDL_GAMEPAD_BUTTON_DPAD_UP: rt_features_menu_input(RT_MENU_UP); break;
-        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: rt_features_menu_input(RT_MENU_DOWN); break;
-        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: rt_features_menu_input(RT_MENU_PAGE_UP); break;
-        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: rt_features_menu_input(RT_MENU_PAGE_DOWN); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: menu_hold(RT_MENU_UP, ev->gbutton.button); break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: menu_hold(RT_MENU_DOWN, ev->gbutton.button); break;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: menu_hold(RT_MENU_PAGE_UP, ev->gbutton.button); break;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: menu_hold(RT_MENU_PAGE_DOWN, ev->gbutton.button); break;
         case SDL_GAMEPAD_BUTTON_EAST: case SDL_GAMEPAD_BUTTON_SOUTH: case SDL_GAMEPAD_BUTTON_START:
-            rt_features_menu_input(RT_MENU_CLOSE); break;
+            menu_release(); rt_features_menu_input(RT_MENU_CLOSE); break;
         default:
             if (bind_pad[ACT_ACHIEVEMENTS] == ev->gbutton.button) rt_features_menu_input(RT_MENU_CLOSE);
         }
         return 1;
-    case SDL_EVENT_GAMEPAD_BUTTON_UP: return 1;
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (ev->gbutton.button == menu_held_button) menu_release();
+        return 1;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         if (ev->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
             int v = ev->gaxis.value, dir = v < -16000 ? -1 : v > 16000 ? 1 : (v > -8000 && v < 8000) ? 0 : menu_stick;
-            if (dir != menu_stick && dir) rt_features_menu_input(dir < 0 ? RT_MENU_UP : RT_MENU_DOWN);
+            if (dir != menu_stick) {
+                if (dir) menu_hold(dir < 0 ? RT_MENU_UP : RT_MENU_DOWN, 1000);   /* 1000: the stick, not a button */
+                else if (menu_held_button == 1000) menu_release();
+            }
             menu_stick = dir;
         }
         return 1;
@@ -579,6 +608,8 @@ int main(int argc, char **argv) {
     if (!headless) {
         SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");        /* window icon from the exe's resources */
         SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
+        /* tests: the scripted controller (--pad) still works while the test window is behind others */
+        if (scripted && n_pads) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) rt_fatal("SDL_Init: %s", SDL_GetError());
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
@@ -861,6 +892,7 @@ int main(int argc, char **argv) {
         rt_platform_frame(entry);
         release_zoom_button();
         release_summary_tap();
+        menu_repeat();
         {   /* the achievements menu just opened: let go of everything the game was holding */
             static int menu_was_open;
             int open = rt_features_menu_open();
