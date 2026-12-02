@@ -149,6 +149,7 @@ int rt_game_icon_extract(void);          /* game/icon.png from the installed APK
 RtImage32 *rt_game_icon(void);
 int rt_make_shortcut(const char *folder);   /* NULL = desktop; "Bean Dreams.lnk" with the game's icon */
 const char *rt_features_level_name(void);      /* "category - name" of the current level */
+int rt_features_level_complete(void);   /* a level's summary screen is up */
 int rt_features_map_zoomed_out(void);           /* on the world map, zoomed out to the overview */
 typedef struct { const char *id, *title, *description; } RtAchievement;
 const RtAchievement *rt_achievements(int *count);   /* the game's 31 achievements, store order */

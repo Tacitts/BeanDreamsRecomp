@@ -284,6 +284,9 @@ void bdr_hook_level_change(CPU *c) {
 
 const char *rt_features_level_name(void) { return level_name; }
 
+/* 1 from the moment a level is completed (its summary screen) until the next level loads */
+int rt_features_level_complete(void) { return level_end != 0; }
+
 /* The world map's camera controller, remembered when it sets its zoom level; its current level is the
  * int at +0x168 (0 = zoomed in on an island, 1 = the overview). Forgotten whenever the level changes. */
 void bdr_hook_map_zoom(CPU *c) { map_camera = c->x[0]; }
