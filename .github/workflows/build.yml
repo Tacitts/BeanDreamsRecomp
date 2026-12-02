@@ -176,7 +176,9 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
       FFMPEG_SRC: https://ffmpeg.org/releases/ffmpeg-8.1.tar.xz
-      CHROMIUM_REV: "1759756"   # Chromium snapshot that ANGLE (libEGL/libGLESv2, Metal backend) comes from
+      # ANGLE (OpenGL ES on Metal), built from source: Chromium no longer ships it as separate libraries.
+      # The chromium/8196 release branch (Chromium 161).
+      ANGLE_COMMIT: 9428e34c8b785d115bb5e4756b9d26b9d3af3e05
     steps:
       - uses: actions/checkout@v4
 
@@ -185,9 +187,34 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/deps
-          key: macos-arm64-sdl${{ env.SDL_VERSION }}-ffmpeg81-chromium${{ env.CHROMIUM_REV }}-v1
+          key: macos-arm64-sdl${{ env.SDL_VERSION }}-ffmpeg81-v2
 
-      - name: Build dependencies (SDL3, minimal FFmpeg, ANGLE)
+      - name: Cache ANGLE
+        id: angle
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/angle
+          key: macos-arm64-angle-${{ env.ANGLE_COMMIT }}-metal-v1
+
+      - name: Build ANGLE (Metal backend only)
+        if: steps.angle.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          A="${{ runner.temp }}/angle"; mkdir -p "$A"
+          git clone -q --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
+          export PATH="$PWD/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0
+          git init -q angle-src && cd angle-src
+          git fetch -q --depth 1 https://chromium.googlesource.com/angle/angle "$ANGLE_COMMIT" && git checkout -q FETCH_HEAD
+          python3 scripts/bootstrap.py
+          gclient sync --no-history --shallow -j8
+          gn gen out/Release --args='is_debug=false is_component_build=false target_cpu="arm64" symbol_level=0
+            angle_enable_metal=true angle_enable_gl=false angle_enable_vulkan=false angle_enable_swiftshader=false
+            angle_enable_null=false angle_enable_wgpu=false angle_build_tests=false angle_has_frame_capture=false'
+          autoninja -C out/Release libEGL libGLESv2
+          cp out/Release/libEGL.dylib out/Release/libGLESv2.dylib LICENSE "$A/"
+          otool -L "$A/libEGL.dylib" "$A/libGLESv2.dylib"
+
+      - name: Build dependencies (SDL3, minimal FFmpeg)
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -208,29 +235,14 @@ jobs:
             --enable-decoder=aac,h264 --enable-parser=aac,h264 --enable-demuxer=mov \
             && make -j"$(sysctl -n hw.ncpu)" && make install)
           cp ffmpeg-8.1/COPYING.LGPLv2.1 "$D/ffmpeg/LICENSE.txt"
-          # ANGLE from a Chromium snapshot (BSD licence)
-          curl -fsSL -o chrome.zip "https://storage.googleapis.com/chromium-browser-snapshots/Mac_Arm/$CHROMIUM_REV/chrome-mac.zip"
-          mkdir -p "$D/angle"
-          unzip -Z1 chrome.zip > chrome-files.txt
-          grep -E '/(libEGL|libGLESv2)\.dylib$' chrome-files.txt > angle-files.txt || {
-            echo "::error::no ANGLE dylibs in the snapshot; libraries in it:"
-            grep -iE 'egl|gles|angle|swiftshader|\.dylib$' chrome-files.txt | head -60
-            exit 1
-          }
-          for n in libEGL libGLESv2; do
-            f=$(grep -E "/$n\.dylib$" angle-files.txt | grep -v '\.dSYM/' | head -1)
-            [ -n "$f" ] || { echo "::error::$n.dylib not in the Chromium snapshot"; exit 1; }
-            unzip -j -o chrome.zip "$f" -d "$D/angle"
-          done
-          curl -fsSL "https://chromium.googlesource.com/angle/angle/+/HEAD/LICENSE?format=TEXT" | base64 -d > "$D/angle/LICENSE"
 
       - name: Dependency check
         run: |
-          D="${{ runner.temp }}/deps"
-          ls -l "$D/angle" "$D/ffmpeg/lib" "$D/sdl3/lib"
-          otool -L "$D/angle/libEGL.dylib" "$D/angle/libGLESv2.dylib" "$D/ffmpeg/lib/libavcodec.dylib"
+          D="${{ runner.temp }}/deps"; A="${{ runner.temp }}/angle"
+          ls -l "$A" "$D/ffmpeg/lib" "$D/sdl3/lib"
+          otool -L "$D/ffmpeg/lib/libavcodec.dylib"
           clang -o gles_check .github/ci/gles_check.c -I"$D/sdl3/include" -L"$D/sdl3/lib" -lSDL3 -Wl,-rpath,"$D/sdl3/lib"
-          ./gles_check "$D/angle" || echo "::warning::no OpenGL ES context through ANGLE on this runner"
+          ./gles_check "$A" || echo "::warning::no OpenGL ES context through ANGLE on this runner"
 
       - name: Version
         id: ver
@@ -241,7 +253,7 @@ jobs:
       - name: Build
         run: |
           D="${{ runner.temp }}/deps"
-          python3 -I tools/build_runtime.py --sdl "$D/sdl3" --ffmpeg "$D/ffmpeg" --angle "$D/angle" --version ${{ steps.ver.outputs.version }}
+          python3 -I tools/build_runtime.py --sdl "$D/sdl3" --ffmpeg "$D/ffmpeg" --angle "${{ runner.temp }}/angle" --version ${{ steps.ver.outputs.version }}
           otool -L build/runtime/BeanDreamsRecomp
           # loads every bundled library and exits (no game needed)
           ./build/runtime/BeanDreamsRecomp --apply-update /nonexistent.zip || true
@@ -249,7 +261,7 @@ jobs:
       - name: Package
         run: |
           D="${{ runner.temp }}/deps"
-          python3 -I tools/package.py --sdl "$D/sdl3" --ffmpeg "$D/ffmpeg" --angle "$D/angle" --version ${{ steps.ver.outputs.version }}
+          python3 -I tools/package.py --sdl "$D/sdl3" --ffmpeg "$D/ffmpeg" --angle "${{ runner.temp }}/angle" --version ${{ steps.ver.outputs.version }}
 
       - uses: actions/upload-artifact@v4
         with:

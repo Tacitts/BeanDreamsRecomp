@@ -113,7 +113,9 @@ Apple Silicon only. Needs Xcode's Command Line Tools, SDL3 3.4 (built with CMake
 renders through ANGLE on Metal. The CI `macos` job is the recipe:
 - **FFmpeg**: built from source with only what the game's media needs (AAC, H.264, the MP4/M4A demuxer),
   LGPL, with `--install-name-dir=@rpath`.
-- **ANGLE**: the two dylibs from a pinned Chromium snapshot (`CHROMIUM_REV`).
+- **ANGLE**: built from source (`ANGLE_COMMIT`, a Chromium release branch) with only the Metal backend,
+  since Chromium no longer ships it as separate libraries. It takes a while the first time and is
+  cached after that.
 - **Check**: `.github/ci/gles_check.c` confirms SDL gets an OpenGL ES 2 context through them.
 
 ```
