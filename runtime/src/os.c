@@ -9,6 +9,7 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -55,7 +56,10 @@ void os_window_dark_titlebar(struct SDL_Window *w) {
     if (!dwm) return;
     typedef HRESULT(WINAPI * SetAttr)(HWND, DWORD, LPCVOID, DWORD);
     SetAttr set = (SetAttr)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
-    if (set && set(hwnd, 20, &dark, sizeof dark) != S_OK) set(hwnd, 19, &dark, sizeof dark);   /* DWMWA_USE_IMMERSIVE_DARK_MODE */
+    if (!set) return;
+    if (set(hwnd, 20, &dark, sizeof dark) != S_OK) set(hwnd, 19, &dark, sizeof dark);   /* DWMWA_USE_IMMERSIVE_DARK_MODE */
+    COLORREF black = RGB(0, 0, 0);
+    set(hwnd, 34, &black, sizeof black);   /* DWMWA_BORDER_COLOR (Windows 11; ignored on 10) */
 #else
     (void)w;
 #endif
@@ -94,7 +98,14 @@ int os_is_dir(const char *path) {
 
 int os_mkdir(const char *path) { return SDL_CreateDirectory(path); }
 int os_remove(const char *path) { return SDL_RemovePath(path); }
-int os_copy_file(const char *from, const char *to) { return SDL_CopyFile(from, to); }
+int os_copy_file(const char *from, const char *to) {
+    if (!SDL_CopyFile(from, to)) return 0;
+#ifndef _WIN32
+    struct stat st;   /* keep the executable bit (the launcher, bundled tools) */
+    if (!stat(from, &st)) chmod(to, st.st_mode & 07777);
+#endif
+    return 1;
+}
 
 int os_rename(const char *from, const char *to) {
     if (SDL_RenamePath(from, to)) return 1;

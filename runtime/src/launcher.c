@@ -124,7 +124,13 @@ static int run_script(const char *script, const char *const *args, const char *l
     if (c.log) { for (int i = 0; i < n; i++) fprintf(c.log, "%s%s", i ? " " : "", argv[i]); fprintf(c.log, "\n"); }
     last_error[0] = 0;
     int code = os_run(argv, os_exe_dir(), script_line, &c, NULL);
+#ifdef _WIN32
     if (code < 0) snprintf(last_error, sizeof last_error, "Could not start %s.", python);
+#else
+    if (code < 0)
+        snprintf(last_error, sizeof last_error, "Python 3 was not found. Install python3 and clang with your package "
+                                                "manager (for example: sudo apt install python3 clang).");
+#endif
     else if (code && !last_error[0]) snprintf(last_error, sizeof last_error, "The script stopped with an error (see game" OS_SEP "%s).", log_name);
     if (c.log) fclose(c.log);
     return code ? (code < 0 ? 1 : code) : 0;

@@ -1,24 +1,31 @@
-"""Package the launcher for players: build/dist/BeanDreamsRecomp/ and a zip of it.
+"""Package the launcher for players: build/dist/BeanDreamsRecomp/ and an archive of it
+(Windows: a .zip; Linux: a .tar.gz).
 
-Usage: python -I tools/package.py [--mingw DIR] [--python DIR] [--sdl DIR] [--version X.Y.Z] [--no-zip]
+Usage: python -I tools/package.py [--mingw DIR] [--python DIR] [--sdl DIR] [--ffmpeg DIR] [--version X.Y.Z] [--no-zip]
 
 Run tools/build_runtime.py first. The package contains no game code or data: players choose
 their own APK in the launcher, which translates and compiles the game on their PC.
 
-Layout:
-  BeanDreamsRecomp.exe, SDL3.dll, README.txt, licenses/
+Windows layout:
+  BeanDreamsRecomp.exe, SDL3.dll, FFmpeg DLLs, README.txt, licenses/
   sdk/          runtime import library + header used to compile the game
   translator/   recomp/ + tools/ (translator and install script)
   python/       official embeddable Python
   toolchain/    trimmed llvm-mingw: just what compiling and linking the game DLL needs
+
+Linux layout: BeanDreamsRecomp, libSDL3.so.0 and the FFmpeg libraries (from build/runtime, so build with
+--sdl and --ffmpeg prefixes), README.txt, licenses/, sdk/, translator/. Python 3 and clang come from the
+player's system.
 """
 from __future__ import annotations
 
 import argparse
 import glob
 import os
+import re
 import shutil
 import sys
+import tarfile
 import zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -26,6 +33,7 @@ PROGRAMS = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")
 RUNTIME = os.path.join(ROOT, "build", "runtime")
 DIST = os.path.join(ROOT, "build", "dist")
 NAME = "BeanDreamsRecomp"
+IS_WIN = sys.platform == "win32"
 
 # toolchain files, relative to the llvm-mingw root (found by tracing a game build; see docs)
 TOOLCHAIN_FILES = [
@@ -59,15 +67,86 @@ def copy(src: str, dst: str) -> None:
     shutil.copy2(src, dst)
 
 
+def copy_translator(out: str) -> None:
+    tr = os.path.join(out, "translator")
+    for f in glob.glob(os.path.join(ROOT, "recomp", "*.py")):
+        copy(f, os.path.join(tr, "recomp", os.path.basename(f)))
+    for f in ("__init__.py", "analyze.py", "translate.py", "install_game.py"):
+        copy(os.path.join(ROOT, "tools", f), os.path.join(tr, "tools", f))
+
+
+def fresh_dir(out: str) -> None:
+    if os.path.exists(out):
+        shutil.rmtree(out)
+    os.makedirs(out)
+
+
+def report_size(out: str) -> None:
+    size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
+    print(f"packaged {out} ({size / 1e6:.0f} MB)")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mingw")
     ap.add_argument("--python")
-    ap.add_argument("--sdl")
+    ap.add_argument("--sdl", help="Windows: SDL3 mingw devel package; Linux: the SDL3 install prefix (licence)")
+    ap.add_argument("--ffmpeg", help="Linux: the FFmpeg install prefix the runtime was built with (licence)")
     ap.add_argument("--version", default="0.2.0")
     ap.add_argument("--no-zip", action="store_true")
     args = ap.parse_args()
+    if IS_WIN:
+        package_windows(args)
+    else:
+        package_linux(args)
 
+
+def package_linux(args) -> None:
+    exe = os.path.join(RUNTIME, NAME)
+    if not os.path.exists(exe):
+        raise SystemExit("run tools/build_runtime.py first")
+    # the libraries the program loads by soname (libSDL3.so.0, libavcodec.so.62, ...), copied as real files
+    libs = [f for f in os.listdir(RUNTIME) if re.fullmatch(r"lib.+\.so\.\d+", f)]
+    if not any(f.startswith("libSDL3.") for f in libs):
+        raise SystemExit("libSDL3.so.0 is not in build/runtime: build with --sdl PREFIX")
+    if not any(f.startswith("libavcodec.") for f in libs):
+        raise SystemExit("FFmpeg is not in build/runtime: build with --ffmpeg PREFIX (an LGPL shared build), "
+                         "not the system FFmpeg, so the package runs on other distributions")
+
+    out = os.path.join(DIST, NAME)
+    fresh_dir(out)
+    copy(exe, os.path.join(out, NAME))
+    for f in libs:
+        copy(os.path.join(RUNTIME, f), os.path.join(out, f))   # follows symlinks
+    shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(out, "sdk"))
+    copy_translator(out)
+
+    lic = os.path.join(out, "licenses")
+    sdl_lic = glob.glob(os.path.join(args.sdl or "", "share", "licenses", "SDL3", "LICENSE.txt")) if args.sdl else []
+    if sdl_lic:
+        copy(sdl_lic[0], os.path.join(lic, "SDL3.txt"))
+    else:
+        print("note: SDL3 licence not found (pass --sdl PREFIX)")
+    ffmpeg = args.ffmpeg or os.environ.get("BDR_FFMPEG")
+    ff_lic = os.path.join(ffmpeg or "", "LICENSE.txt")
+    if ffmpeg and os.path.exists(ff_lic):
+        copy(ff_lic, os.path.join(lic, "FFmpeg-LGPL.txt"))
+    else:
+        print("note: FFmpeg licence not found (pass --ffmpeg PREFIX)")
+    copy(os.path.join(ROOT, "runtime", "res", "fonts", "OFL.txt"), os.path.join(lic, "Inter-OFL.txt"))
+
+    with open(os.path.join(out, "README.txt"), "w", encoding="utf-8") as fh:
+        fh.write(README_LINUX.format(version=args.version))
+
+    report_size(out)
+    if not args.no_zip:
+        tpath = os.path.join(DIST, f"{NAME}-{args.version}-linux-x64.tar.gz")
+        with tarfile.open(tpath, "w:gz", compresslevel=9) as t:
+            t.add(out, arcname=NAME)
+        print(f"archived {tpath} ({os.path.getsize(tpath) / 1e6:.0f} MB)")
+
+
+def package_windows(args) -> None:
     mingw = args.mingw or newest(os.path.join(PROGRAMS, "llvm-mingw-*-ucrt-x86_64"))
     python = args.python or newest(os.path.join(PROGRAMS, "python-embed-*"))
     sdl = args.sdl or newest(os.path.join(PROGRAMS, "SDL3-*"))
@@ -76,9 +155,7 @@ def main() -> None:
         raise SystemExit("run tools/build_runtime.py first")
 
     out = os.path.join(DIST, NAME)
-    if os.path.exists(out):
-        shutil.rmtree(out)
-    os.makedirs(out)
+    fresh_dir(out)
 
     copy(exe, os.path.join(out, f"{NAME}.exe"))
     copy(os.path.join(RUNTIME, "SDL3.dll"), os.path.join(out, "SDL3.dll"))
@@ -90,11 +167,7 @@ def main() -> None:
         copy(os.path.join(RUNTIME, dll), os.path.join(out, dll))
     shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(out, "sdk"))
 
-    tr = os.path.join(out, "translator")
-    for f in glob.glob(os.path.join(ROOT, "recomp", "*.py")):
-        copy(f, os.path.join(tr, "recomp", os.path.basename(f)))
-    for f in ("__init__.py", "analyze.py", "translate.py", "install_game.py"):
-        copy(os.path.join(ROOT, "tools", f), os.path.join(tr, "tools", f))
+    copy_translator(out)
 
     shutil.copytree(python, os.path.join(out, "python"), ignore=shutil.ignore_patterns("__pycache__"))
 
@@ -134,8 +207,7 @@ def main() -> None:
     with open(os.path.join(out, "README.txt"), "w", encoding="utf-8") as fh:
         fh.write(README.format(version=args.version))
 
-    size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
-    print(f"packaged {out} ({size / 1e6:.0f} MB)")
+    report_size(out)
     if not args.no_zip:
         zpath = os.path.join(DIST, f"{NAME}-{args.version}-windows-x64.zip")
         with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -202,6 +274,57 @@ Files
 - game\\           your APK copy, the compiled game (bdr_game.dll) and saves (game\\save)
 - game\\bdr_runtime.log, game\\install.log   logs to include when reporting a problem
 - python\\, toolchain\\   bundled Python and compiler, used only to build the game
+
+Bean Dreams is (c) Kumobius. This project is not affiliated with or endorsed by Kumobius.
+Third-party licenses are in the licenses folder.
+"""
+
+README_LINUX = """Bean Dreams Recomp {version} for Linux
+========================================
+
+An unofficial native Linux port of the Android version of Bean Dreams, made by static
+recompilation. No game code or data is included: you need your own copy of the game's APK
+(Bean Dreams 4.8 for Android).
+
+Requirements
+- 64-bit x86 Linux with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3
+  or newer) and OpenGL ES or OpenGL drivers.
+- Python 3 and clang, used once to build the game from your APK:
+    Ubuntu / Debian:  sudo apt install python3 clang
+    Fedora:           sudo dnf install python3 clang
+    Arch / SteamOS:   sudo pacman -S python clang
+
+Getting started
+1. Extract this folder anywhere in your home folder.
+2. Run ./BeanDreamsRecomp (or double-click it in your file manager). The launcher opens.
+3. Click "Choose APK..." (or drop the APK on the window) and select your Bean Dreams APK. The
+   launcher copies it into the "game" folder, translates the game's ARM64 code to C and compiles
+   it with clang. This takes a minute or two and only happens once.
+4. Press PLAY (or Enter).
+
+"Add to applications menu" on the Play page adds Bean Dreams to your desktop's app menu.
+
+Updates: the launcher checks this project's GitHub releases when it starts (and from its
+About page), using the curl and tar programs. Updating only replaces the program's own files;
+your game, saves and settings are kept.
+
+Controls (keys are rebindable on the launcher's Controls page)
+- The bean bounces by itself; you steer it left and right.
+- Mouse: the left button is a finger (menus work like the touch screen).
+- Keyboard: Left/A and Right/D steer and move through menus, Up/Down move through menus,
+  Space/Enter select, Esc goes back / pauses.
+- Controllers use the game's own controller layout: d-pad or left stick to steer and to pick
+  worlds and levels, A to select, B to go back, Start to pause. Rumble can be turned off.
+- World map: Y zooms out to the overview and back in; zoomed out, either stick pans the map.
+- F11 or Alt+Enter: fullscreen. F12: screenshot (saved to the screenshots folder).
+  F3: speedrun timer.
+
+Not available
+- In-app purchases, ads, leaderboards and cloud saves.
+
+Files
+- game/           your APK copy, the compiled game (bdr_game.so) and saves (game/save)
+- game/bdr_runtime.log, game/install.log   logs to include when reporting a problem
 
 Bean Dreams is (c) Kumobius. This project is not affiliated with or endorsed by Kumobius.
 Third-party licenses are in the licenses folder.

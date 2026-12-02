@@ -60,8 +60,9 @@ PC and stays under `build/` or the install's `game\` folder, which are git-ignor
   offscreen framebuffer; the runtime binds it before every frame.
 - **Portable layer** (`runtime/src/os.c`, `text.c`, `media.c`): paths are UTF-8 everywhere; files,
   folders, processes, dialogs and threads go through SDL3 (`os.c`, with small `#ifdef _WIN32` parts),
-  text is the embedded Inter font drawn with stb_truetype, and audio/video decoding is FFmpeg. Only the
-  bionic libc host backends (`libc_io.c`, `libc_thread.c`) and the shortcut are still Windows-only.
+  text is the embedded Inter font drawn with stb_truetype, and audio/video decoding is FFmpeg. The
+  bionic libc host backends use SDL threads (`libc_thread.c`) and a small `h_*` file layer with Windows
+  and POSIX versions (`libc_io.c`). The shortcut is a `.lnk` on Windows and a `.desktop` entry on Linux.
 - **Launcher** (`runtime/src/launcher.c`, `image.c`): an SDL3 window drawn by hand into a pixel buffer. The banner is the game's
   own title screen, rendered by `--grab-title` in a hidden window on a copy of the save; the window and
   shortcut icon is the game's icon from the player's APK. Neither is shipped.
@@ -86,6 +87,25 @@ Release builds take the exe's icon from the game: `--icon-apk path\to\bean-dream
 `BDR_ICON_APK` environment variable) writes the APK's launcher icons into `build\rt_gen\game_icon.ico`
 and compiles that in. The icon never goes into the repository; without the option the exe gets the
 project's bean icon (`runtime/res/app.ico`).
+
+### Linux
+Needs Python 3.10+, clang, and SDL3 3.4 and FFmpeg 8.1 install prefixes. SDL3 is built from source
+(Ubuntu's packages are too old). FFmpeg is the LGPL shared build
+`ffmpeg-n8.1-latest-linux64-lgpl-shared-8.1` from BtbN, so the package runs on any distribution.
+Without `--sdl` / `--ffmpeg` the system's libraries are used through pkg-config, which is fine for
+local builds but can't be packaged. The CI `linux` job shows the full list of SDL3 build dependencies.
+
+```
+python3 -I tools/build_runtime.py --sdl /opt/sdl3 --ffmpeg /opt/ffmpeg   # -> build/runtime/BeanDreamsRecomp
+build/runtime/BeanDreamsRecomp --install path/to/bean-dreams.apk         # uses the system clang
+build/runtime/BeanDreamsRecomp
+```
+
+The executable is linked with `-rpath $ORIGIN`, so it finds the bundled `libSDL3.so.0` and FFmpeg
+libraries next to itself. The game library (`game/bdr_game.so`) is built with `-fPIC` and leaves the
+runtime's symbols undefined, so they resolve against the executable (`-rdynamic`). WSL works for
+testing (WSLg shows the window), but its remote display lags and makes the sound crackle. That's
+WSL, not the port: a plain SDL program does the same once its window redraws every frame.
 
 The translator on its own:
 
@@ -121,20 +141,21 @@ python -I tools/run_test.py complete --frames 4300 --pad 1500:a --pad 2300:a:10 
 ## Updates
 `runtime/src/update.c`. The launcher asks `api.github.com/repos/Tacitts/BeanDreamsRecomp/releases/latest`
 at start-up and on its About page, compares the release tag (`v0.3.0`) with the build's version, and
-offers the release's `.zip` asset. Installing downloads it into `update\` with the system's `curl`,
-unpacks it with `tar`, and copies the program's files over the install. `game\`, `bdr_settings.ini`, `screenshots\`
-and `logs\` are never touched; files in use (the exe, `SDL3.dll`) are renamed to `*.old` and removed at
-the next start. The launcher then restarts; if the new version uses a different translator version,
+offers the release's asset for this platform (`windows-x64` `.zip`, `linux-x64` `.tar.gz`). Installing
+downloads it into `update\` with the system's `curl`, unpacks it with `tar`, and copies the program's files
+over the install, keeping Unix file modes. `game\`, `bdr_settings.ini`, `screenshots\`
+and `logs\` are never touched; on Windows, files in use (the exe, `SDL3.dll`) are renamed to `*.old` and
+removed at the next start. The launcher then restarts; if the new version uses a different translator version,
 the Play page asks for a rebuild.
 
-Pushing a tag like `v0.3.0` makes the GitHub Actions workflow build, package and publish the release
-(the repository secret `GAME_ICON_ICO_BASE64`, a base64 copy of `build\rt_gen\game_icon.ico`, gives the
+Pushing a tag like `v0.3.0` makes the GitHub Actions workflow build and package both platforms, then
+its `release` job publishes one release with both archives (the repository secret `GAME_ICON_ICO_BASE64`, a base64 copy of `build\rt_gen\game_icon.ico`, gives the
 exe the game's icon; without it the exe gets the bean icon). By hand, a release needs: a tag like `v0.3.0`,
 the version passed to `build_runtime.py --version` and
-`package.py --version`, and the package zip (one `BeanDreamsRecomp\` folder) attached as an asset.
+`package.py --version`, and the package archives (each one `BeanDreamsRecomp\` folder) attached as assets.
 
 Testing: `BDR_UPDATE_API=<url>` points the check at another releases endpoint, and
-`BeanDreamsRecomp.exe --apply-update ZIP` installs a local zip over that copy without the launcher.
+`BeanDreamsRecomp --apply-update ARCHIVE` installs a local .zip or .tar.gz over that copy without the launcher.
 
 ## Packaging
 ```
@@ -142,3 +163,8 @@ python -I tools/package.py --version 0.2.0     # -> build\dist\BeanDreamsRecomp\
 ```
 The package bundles the official embeddable Python, the parts of llvm-mingw that compiling and linking
 the game needs (found by tracing a build), SDL3, FFmpeg and ANGLE. It contains no game code or data.
+
+On Linux, `python3 -I tools/package.py --sdl PREFIX --ffmpeg PREFIX --version 0.2.0` makes
+`build/dist/BeanDreamsRecomp-0.2.0-linux-x64.tar.gz`: the program, `libSDL3.so.0` and the FFmpeg
+libraries under their sonames, the translator, the SDK and the licences (about 60 MB). Python and clang
+come from the player's system. It refuses a build linked against the system FFmpeg.

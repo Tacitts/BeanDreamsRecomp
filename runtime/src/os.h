@@ -56,6 +56,6 @@ void *os_alloc_pages(size_t size);
 /* local time as "YYYY-MM-DD HH.MM.SS" (save backup names) or other formats */
 void os_local_time(int *y, int *mo, int *d, int *h, int *mi, int *s, int *ms);
 
-/* dark window title bar where the system draws one (Windows); no-op elsewhere */
+/* dark window title bar and black window outline where the system draws them (Windows); no-op elsewhere */
 struct SDL_Window;
 void os_window_dark_titlebar(struct SDL_Window *w);

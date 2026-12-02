@@ -1,7 +1,7 @@
 # Bean Dreams Recompiled
 
-An unofficial native Windows port of the Android version of Bean Dreams. The game's ARM64 code is
-statically recompiled to run as a native Windows program, with no emulator.
+An unofficial native Windows and Linux port of the Android version of Bean Dreams. The game's ARM64
+code is statically recompiled to run as a native program, with no emulator.
 
 You need your own copy of the game (the Bean Dreams 4.8 APK). No game files are included: the
 launcher translates the code from your APK on your own PC the first time you install it.
@@ -22,13 +22,18 @@ launcher translates the code from your APK on your own PC the first time you ins
 - Optional Discord "Now playing" status
 
 ## Getting started
-1. Download the zip from Releases and extract it anywhere you can write to (not Program Files).
-2. Run `BeanDreamsRecomp.exe` to open the launcher.
+1. Download the release for your system (`windows-x64.zip` or `linux-x64.tar.gz`) and extract it
+   anywhere you can write to (on Windows, not Program Files).
+2. Run `BeanDreamsRecomp.exe` (Windows) or `./BeanDreamsRecomp` (Linux) to open the launcher.
 3. Choose your Bean Dreams APK, or drag it onto the window. The launcher translates and compiles the
    game's code on your PC; this takes about half a minute and only happens once.
 4. Press Play.
 
-Requirements: Windows 10 or 11 (64-bit) and a graphics card with OpenGL ES or Direct3D 11 support.
+Requirements:
+- Windows: Windows 10 or 11 (64-bit) and a graphics card with OpenGL ES or Direct3D 11 support.
+- Linux: 64-bit x86 with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3),
+  OpenGL drivers, and Python 3 and clang from your package manager (`sudo apt install python3 clang`),
+  which build the game from your APK.
 
 While playing: F11 or Alt+Enter toggles fullscreen, F12 takes a screenshot and F3 shows the speedrun
 timer. On the world map, Y (or Z) zooms out and back in, and View (or Tab) shows achievements.
@@ -40,12 +45,14 @@ timer. On the world map, Y (or Z) zooms out and back in, and View (or Tab) shows
 - The game's logic always runs at 60 updates per second, as on the phone; faster displays only show
   frames more often
 - A full playthrough hasn't been confirmed yet, so later levels may have problems
+- Under WSL on Windows, the Linux build lags and its sound crackles: WSL sends the picture and sound
+  over a remote-desktop link. Use the Windows build there; real Linux PCs aren't affected
 
 ## Reporting problems
 Open an issue and attach:
-- `game\bdr_runtime.log` from next to `BeanDreamsRecomp.exe` (the launcher's About page has a button
-  that opens it)
-- For an install problem, `game\install.log`
+- `game/bdr_runtime.log` from next to the program (the launcher's About page has a button that opens it)
+- For an install problem, `game/install.log`
+- Whether you're on Windows or Linux (and which distribution)
 
 ## Building from source
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for build steps, how the port works and the testing tools.
@@ -58,14 +65,14 @@ See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for build steps, how the port wor
 Built on the work of:
 - [SDL3](https://www.libsdl.org/): window, input, controllers and audio output
 - [LLVM/Clang](https://llvm.org/) via [llvm-mingw](https://github.com/mstorsjo/llvm-mingw): compiles the
-  translated game code on the player's PC (included in releases)
+  translated game code on the player's PC (included in Windows releases; Linux uses the system's clang)
 - [FFmpeg](https://ffmpeg.org/): decodes the game's music, sounds and videos (LGPL shared libraries,
   included in releases)
 - [Inter](https://rsms.me/inter/) font (SIL OFL) and [stb_truetype](https://github.com/nothings/stb): the
   launcher's and overlay's text
-- [Python](https://www.python.org/): runs the translator (embeddable build included in releases)
+- [Python](https://www.python.org/): runs the translator (embeddable build included in Windows releases)
 - [ANGLE](https://chromium.googlesource.com/angle/angle): OpenGL ES on Direct3D 11 for drivers without
-  OpenGL ES (included in releases)
+  OpenGL ES (included in Windows releases)
 - [Unicorn](https://www.unicorn-engine.org/): the reference CPU emulator the translator is tested against
 - [Ghidra](https://ghidra-sre.org/): used to study the game's code
 

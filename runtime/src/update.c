@@ -19,10 +19,13 @@
 
 #if defined(_WIN32)
 #define ASSET_TAG "windows-x64"
+#define ASSET_EXT ".zip"
 #elif defined(__APPLE__)
 #define ASSET_TAG "macos"
+#define ASSET_EXT ".zip"
 #else
 #define ASSET_TAG "linux-x64"
+#define ASSET_EXT ".tar.gz"   /* GNU tar can't unpack zips */
 #endif
 
 static void set_err(char *err, size_t cap, const char *msg) { if (err) snprintf(err, cap, "%s", msg); }
@@ -103,7 +106,7 @@ int rt_update_check(RtUpdate *u) {
     char fallback[1024] = "";
     for (const char *p = t.buf; (p = strstr(p, "\"browser_download_url\"")); p++) {
         char link[1024];
-        if (!json_str(p, "browser_download_url", link, sizeof link) || !strstr(link, ".zip")) continue;
+        if (!json_str(p, "browser_download_url", link, sizeof link) || !strstr(link, ASSET_EXT)) continue;
         if (strstr(link, ASSET_TAG)) {
             snprintf(u->zip_url, sizeof u->zip_url, "%s", link);
             /* the asset's "size" comes earlier in the same object */
@@ -224,7 +227,7 @@ int rt_update_download_and_apply(const RtUpdate *u, void (*progress)(int pct, vo
     char dir[OS_PATH], zip[OS_PATH], curl[OS_PATH];
     os_join(dir, sizeof dir, os_exe_dir(), "update", NULL);
     os_mkdir(dir);
-    os_join(zip, sizeof zip, dir, "download.zip", NULL);
+    os_join(zip, sizeof zip, dir, "download" ASSET_EXT, NULL);
     os_remove(zip);
     Watch w = {zip, u->zip_size, progress, ctx, 0};
     SDL_Thread *th = SDL_CreateThread(watch_thread, "update-progress", &w);

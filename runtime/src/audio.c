@@ -175,7 +175,11 @@ void rt_audio_init(void) {
     out_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_callback, NULL);
     if (!out_stream) { rt_log("audio: no output device (%s)", SDL_GetError()); return; }
     SDL_ResumeAudioStreamDevice(out_stream);
-    rt_log("audio: output at %d Hz", OUT_RATE);
+    SDL_AudioSpec dev;
+    int dev_frames = 0;
+    SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(out_stream), &dev, &dev_frames);
+    rt_log("audio: output at %d Hz (%s, device %d Hz, %d frames)", OUT_RATE, SDL_GetCurrentAudioDriver(),
+           dev.freq, dev_frames);
 }
 
 void rt_audio_master_volume(float v) { master_volume = v < 0 ? 0 : v > 1 ? 1 : v; }
