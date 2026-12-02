@@ -1,8 +1,8 @@
 # Bean Dreams Recompiled
 
-An unofficial native Windows and Linux port of the Android version of Bean Dreams, with an
-experimental macOS build. The game's ARM64 code is statically recompiled to run as a native program,
-with no emulator.
+An unofficial native Windows port of the Android version of Bean Dreams, with experimental Linux
+and macOS builds. The game's ARM64 code is statically recompiled to run as a native program, with
+no emulator.
 
 You need your own copy of the game (the Bean Dreams 4.8 APK). No game files are included: the
 launcher translates the code from your APK on your own PC the first time you install it.
@@ -16,7 +16,8 @@ launcher translates the code from your APK on your own PC the first time you ins
 - Render scale with smooth or crisp-pixel filtering, MSAA
 - Xbox controller using the game's own controller mode (highlighted menus, d-pad and stick to pick
   levels, stick panning on the world map), vibration, and a rebindable keyboard
-- All 31 achievements, with pop-ups and an achievements menu
+- Premium mode always on: the Premium worlds are open
+- All 31 achievements, with their icons, pop-ups and an achievements menu
 - Speedrun timer, PNG screenshots, automatic save backups with restore
 - A launcher for installing the game, settings, controls, saves, achievements and updates
 - Updates through the launcher, which keep your game, saves and settings
@@ -33,7 +34,7 @@ launcher translates the code from your APK on your own PC the first time you ins
 
 Requirements:
 - Windows: Windows 10 or 11 (64-bit) and a graphics card with OpenGL ES or Direct3D 11 support.
-- Linux: 64-bit x86 with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3),
+- Linux (experimental): 64-bit x86 with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3),
   OpenGL drivers, and Python 3 and clang from your package manager (`sudo apt install python3 clang`),
   which build the game from your APK.
 - macOS (experimental, untested on a real Mac so far): Apple Silicon and macOS 13 or newer, with
@@ -45,7 +46,6 @@ While playing: F11 or Alt+Enter toggles fullscreen, F12 takes a screenshot and F
 timer. On the world map, Y (or Z) zooms out and back in, and View (or Tab) shows achievements.
 
 ## Known issues
-- In-app purchases don't work, so the Premium worlds stay locked
 - Google Play features (leaderboards, cloud saves) don't work; achievements earned on a phone don't
   carry over
 - The game's logic always runs at 60 updates per second, as on the phone; faster displays only show
@@ -84,5 +84,3 @@ Built on the work of:
 
 ## License
 Licensed under the GNU General Public License v3.0 (see LICENSE).
-
-Bean Dreams is © Kumobius. This project isn't affiliated with or endorsed by Kumobius.

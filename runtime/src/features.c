@@ -57,16 +57,19 @@ static const LevelInfo *find_level(const char *path) {
 
 /* ------------------------------------------------------------ toasts */
 
-typedef struct { char text[160]; uint64_t start; } Toast;
+typedef struct { char text[160]; uint64_t start; int ach; } Toast;   /* ach: achievement index or -1 */
 static Toast toasts[4];
 static int n_toasts;
 
-void rt_features_toast(const char *text) {
+static void toast_add(const char *text, int ach) {
     if (n_toasts == 4) { memmove(toasts, toasts + 1, sizeof toasts[0] * 3); n_toasts = 3; }
     snprintf(toasts[n_toasts].text, sizeof toasts[0].text, "%s", text);
     toasts[n_toasts].start = SDL_GetTicksNS();
+    toasts[n_toasts].ach = ach;
     n_toasts++;
 }
+
+void rt_features_toast(const char *text) { toast_add(text, -1); }
 
 /* ------------------------------------------------------------ hooks from translated code */
 
@@ -141,6 +144,87 @@ const char *rt_achievement_title(const char *id) {
     return buf;
 }
 
+/* ------------------------------------------------------------ achievement icons
+ * One PNG per achievement, from game/achievement-icons (the player's own) or achievement-icons next to the
+ * program (shipped, from runtime/res/achievement-icons), named after it: "Free Jumps!.png", "free jumps.png" or
+ * "bq2_freejumps.png" all match,
+ * since names are compared on letters and digits only. */
+
+static void icon_key(const char *s, char *out, size_t cap) {
+    size_t n = 0;
+    for (; *s && n + 1 < cap; s++) {
+        unsigned char ch = (unsigned char)*s;
+        if (ch >= 'A' && ch <= 'Z') out[n++] = (char)(ch - 'A' + 'a');
+        else if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) out[n++] = (char)ch;
+    }
+    out[n] = 0;
+}
+
+typedef struct { char want_title[96], want_id[96], found[OS_PATH]; } IconFind;
+
+static int icon_find_cb(void *ctx, const char *name, int is_dir) {
+    IconFind *f = ctx;
+    size_t n = strlen(name);
+    if (is_dir || n < 5 || SDL_strcasecmp(name + n - 4, ".png")) return 0;
+    char base[OS_PATH], key[96];
+    snprintf(base, sizeof base, "%.*s", (int)(n - 4), name);
+    icon_key(base, key, sizeof key);
+    if (*key && (!strcmp(key, f->want_title) || !strcmp(key, f->want_id))) {
+        snprintf(f->found, sizeof f->found, "%s", name);
+        return 1;   /* stop */
+    }
+    return 0;
+}
+
+int rt_achievement_icon_path(const char *id, char *out, size_t cap) {
+    /* the player's own copies first, then the ones that ship next to the program */
+    char dirs[2][OS_PATH];
+    os_join(dirs[0], OS_PATH, os_game_dir(), "achievement-icons", NULL);
+    os_join(dirs[1], OS_PATH, os_exe_dir(), "achievement-icons", NULL);
+    for (int d = 0; d < 2; d++) {
+        IconFind f = {{0}};
+        icon_key(rt_achievement_title(id), f.want_title, sizeof f.want_title);
+        icon_key(id, f.want_id, sizeof f.want_id);
+        os_list_dir(dirs[d], icon_find_cb, &f);
+        if (f.found[0]) { os_join(out, cap, dirs[d], f.found, NULL); return 1; }
+    }
+    return 0;
+}
+
+RtImage32 *rt_achievement_icon(const char *id) {
+    char p[OS_PATH];
+    return rt_achievement_icon_path(id, p, sizeof p) ? rt_image_load(p) : NULL;
+}
+
+static int achievement_index(const char *id) {
+    for (int i = 0; i < (int)(sizeof ACHIEVEMENTS / sizeof *ACHIEVEMENTS); i++)
+        if (!strcmp(id, ACHIEVEMENTS[i].id)) return i;
+    return -1;
+}
+
+/* GL textures of the icons for the overlay, made on first use (GL thread); 0 = no icon */
+static unsigned ach_tex[64];
+static signed char ach_tex_state[64];   /* 0 not tried, 1 loaded, -1 none */
+
+static unsigned achievement_texture(int k) {
+    if (k < 0 || k >= 64) return 0;
+    if (!ach_tex_state[k]) {
+        ach_tex_state[k] = -1;
+        RtImage32 *img = rt_achievement_icon(ACHIEVEMENTS[k].id);
+        if (img) {
+            for (int i = 0; i < img->w * img->h; i++) {   /* BGRA -> RGBA */
+                uint8_t *p = img->px + i * 4, t = p[0];
+                p[0] = p[2];
+                p[2] = t;
+            }
+            ach_tex[k] = rt_overlay_texture(img->w, img->h, img->px, 0);
+            ach_tex_state[k] = ach_tex[k] ? 1 : -1;
+            rt_image_free(img);
+        }
+    }
+    return ach_tex_state[k] > 0 ? ach_tex[k] : 0;
+}
+
 static void record_achievement(const char *id) {
     if (!*id) return;
     char p[OS_PATH];
@@ -163,7 +247,7 @@ static void record_achievement(const char *id) {
     if (S.toasts) {
         char msg[160];
         snprintf(msg, sizeof msg, "Achievement unlocked: %s", rt_achievement_title(id));
-        rt_features_toast(msg);
+        toast_add(msg, achievement_index(id));
     }
 }
 
@@ -403,7 +487,14 @@ static void draw_menu(int w, int h, float k) {
         float ry = ry0 + i * rh;
         if (idx == menu_sel) rt_overlay_rect(px + 16 * k, ry + 2 * k, pw - 32 * k, rh - 4 * k, 0.2f, 0.22f, 0.28f, 1);
         else if (i) rt_overlay_rect(px + 32 * k, ry, pw - 64 * k, 1 * k < 1 ? 1 : 1 * k, 0.2f, 0.2f, 0.24f, 1);
-        rt_overlay_quad(on ? tex_check : tex_lock, px + 32 * k, ry + 14 * k, 44 * k, 44 * k, 0, 0, 1, 1, 1, 1, 1, 1);
+        unsigned icon = achievement_texture(a);
+        if (icon) {   /* the player's own icon: full colour when earned, dimmed when not, plus the small badge */
+            float v = on ? 1 : 0.35f;
+            rt_overlay_quad(icon, px + 28 * k, ry + 8 * k, 56 * k, 56 * k, 0, 0, 1, 1, v, v, v, on ? 1 : 0.8f);
+            rt_overlay_quad(on ? tex_check : tex_lock, px + 66 * k, ry + 44 * k, 22 * k, 22 * k, 0, 0, 1, 1, 1, 1, 1, 1);
+        } else {
+            rt_overlay_quad(on ? tex_check : tex_lock, px + 32 * k, ry + 14 * k, 44 * k, 44 * k, 0, 0, 1, 1, 1, 1, 1, 1);
+        }
         float tx = px + 96 * k;
         rt_overlay_text(all[a].title, tx, ry + 10 * k, 0.75f * k, on ? 1 : 0.62f, on ? 1 : 0.62f, on ? 1 : 0.66f, 1);
         rt_overlay_text(all[a].description, tx, ry + 40 * k, 0.5f * k, on ? 0.78f : 0.5f, on ? 0.8f : 0.5f, on ? 0.84f : 0.55f, 1);
@@ -457,12 +548,15 @@ void rt_features_frame(int w, int h, float dt) {
     for (int i = 0; i < n_toasts; i++) {
         float age = (float)((now - toasts[i].start) / 1e9);
         float alpha = age < 0.25f ? age / 0.25f : age > 3.5f ? (4.0f - age) / 0.5f : 1;
-        float tw = rt_overlay_text_width(toasts[i].text, 0.7f * k) + 32 * k;
+        unsigned icon = achievement_texture(toasts[i].ach);
+        float iw = icon ? 40 * k : 0;   /* room for the achievement's icon */
+        float tw = rt_overlay_text_width(toasts[i].text, 0.7f * k) + 32 * k + iw;
         /* below the game's HUD (top 90 px at 720p) */
         float x = w - tw - 16 * k, y = (100 + i * 52) * k + (age < 0.25f ? (age - 0.25f) * 80 * k : 0);
         rt_overlay_rect(x, y, tw, 42 * k, 0.08f, 0.12f, 0.2f, 0.85f * alpha);
         rt_overlay_rect(x, y, 5 * k, 42 * k, 0.4f, 0.85f, 0.3f, alpha);
-        rt_overlay_text(toasts[i].text, x + 18 * k, y + 8 * k, 0.7f * k, 1, 1, 1, alpha);
+        if (icon) rt_overlay_quad(icon, x + 12 * k, y + 4 * k, 34 * k, 34 * k, 0, 0, 1, 1, 1, 1, 1, alpha);
+        rt_overlay_text(toasts[i].text, x + 18 * k + iw, y + 8 * k, 0.7f * k, 1, 1, 1, alpha);
     }
     rt_overlay_end();
 }

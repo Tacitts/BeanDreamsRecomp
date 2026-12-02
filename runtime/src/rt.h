@@ -153,6 +153,10 @@ int rt_features_map_zoomed_out(void);           /* on the world map, zoomed out 
 typedef struct { const char *id, *title, *description; } RtAchievement;
 const RtAchievement *rt_achievements(int *count);   /* the game's 31 achievements, store order */
 const char *rt_achievement_title(const char *id);   /* "bq2_wallclimber" -> "Wallclimber" */
+/* the icon for an achievement (game/achievement-icons, else the shipped achievement-icons), matched on the
+ * achievement's name or ID ignoring case and punctuation; NULL / 0 when there's none */
+int rt_achievement_icon_path(const char *id, char *out, size_t cap);
+RtImage32 *rt_achievement_icon(const char *id);
 void rt_overlay_read_fb(unsigned fb, int w, int h, void *out);
 void rt_overlay_bind_fb(unsigned fb);
 
@@ -202,6 +206,8 @@ void rt_discord_shutdown(void);
 typedef union { uint64_t j; double d; float f; } RtJVal;
 int rt_java_dispatch(const char *method, const char *sig, const RtJVal *args, RtJVal *ret);  /* 1 = handled */
 const char *rt_jni_string(uint64_t handle);
+int rt_jni_array_len(uint64_t handle);               /* Java object arrays (String[] and so on) */
+uint64_t rt_jni_array_get(uint64_t handle, int i);
 void rt_platform_frame(uint64_t (*entry_of)(const char *));
 extern int rt_quit_requested;
 extern int rt_skip_videos;

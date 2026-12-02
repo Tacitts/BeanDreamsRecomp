@@ -76,6 +76,25 @@ def copy_translator(out: str) -> None:
         copy(os.path.join(ROOT, "tools", f), os.path.join(tr, "tools", f))
 
 
+ICONS = os.path.join(ROOT, "runtime", "res", "achievement-icons")
+ICONS_NOTE = ("The achievement icons in achievement-icons are (c) Kumobius. They are not covered by\n"
+              "this project's GPL licence.\n")
+
+
+def copy_achievement_icons(out: str) -> None:
+    """The achievement icons (runtime/res/achievement-icons, (c) Kumobius)."""
+    icons = sorted(glob.glob(os.path.join(ICONS, "*.png")))
+    if not icons:
+        print("note: no achievement icons in runtime/res/achievement-icons")
+        return
+    for f in icons:
+        copy(f, os.path.join(out, "achievement-icons", os.path.basename(f)))
+    os.makedirs(os.path.join(out, "licenses"), exist_ok=True)
+    with open(os.path.join(out, "licenses", "achievement-icons.txt"), "w", encoding="utf-8") as fh:
+        fh.write(ICONS_NOTE)
+    print(f"achievement icons: {len(icons)}")
+
+
 def fresh_dir(out: str) -> None:
     if os.path.exists(out):
         shutil.rmtree(out)
@@ -147,6 +166,7 @@ def package_macos(args) -> None:
         copy(os.path.join(RUNTIME, f), os.path.join(macos, f))   # follows symlinks
     shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(macos, "sdk"))
     copy_translator(macos)
+    copy_achievement_icons(macos)
     with open(os.path.join(app, "Contents", "Info.plist"), "w", encoding="utf-8") as fh:
         fh.write(INFO_PLIST.format(version=args.version))
 
@@ -194,6 +214,7 @@ def package_linux(args) -> None:
         copy(os.path.join(RUNTIME, f), os.path.join(out, f))   # follows symlinks
     shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(out, "sdk"))
     copy_translator(out)
+    copy_achievement_icons(out)
 
     lic = os.path.join(out, "licenses")
     sdl_lic = glob.glob(os.path.join(args.sdl or "", "share", "licenses", "SDL3", "LICENSE.txt")) if args.sdl else []
@@ -242,6 +263,7 @@ def package_windows(args) -> None:
     shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(out, "sdk"))
 
     copy_translator(out)
+    copy_achievement_icons(out)
 
     shutil.copytree(python, os.path.join(out, "python"), ignore=shutil.ignore_patterns("__pycache__"))
 
@@ -296,7 +318,8 @@ README = """Bean Dreams Recomp {version}
 =============================
 
 An unofficial native Windows port of the Android version of Bean Dreams, made by static
-recompilation. No game code or data is included: you need your own copy of the game's APK
+recompilation. No game code or data is included (apart from the achievement icons): you
+need your own copy of the game's APK
 (Bean Dreams 4.8 for Android).
 
 Getting started
@@ -339,26 +362,34 @@ just present frames more often.
 
 Saves and achievements
 - Saves: the launcher backs up your save each time you play and can restore a backup.
-- Achievements: earned achievements are listed in the launcher (from this port on).
+- Achievements: earned achievements are listed in the launcher (from this port on), with
+  their icons. To use different icons, put PNGs named after each achievement in
+  game\\achievement-icons (the "Icons folder" button on the Achievements page opens it).
+
+Premium
+- Premium mode is always on: the Premium worlds are open.
 
 Not available
-- In-app purchases, ads, leaderboards and cloud saves.
+- Store purchases, ads, leaderboards and cloud saves.
 
 Files
 - game\\           your APK copy, the compiled game (bdr_game.dll) and saves (game\\save)
 - game\\bdr_runtime.log, game\\install.log   logs to include when reporting a problem
 - python\\, toolchain\\   bundled Python and compiler, used only to build the game
 
-Bean Dreams is (c) Kumobius. This project is not affiliated with or endorsed by Kumobius.
+Bean Dreams and its achievement icons are (c) Kumobius. This project is not affiliated
+with or endorsed by Kumobius.
 Third-party licenses are in the licenses folder.
 """
 
-README_LINUX = """Bean Dreams Recomp {version} for Linux
-========================================
+README_LINUX = """Bean Dreams Recomp {version} for Linux (experimental)
+=====================================================
 
 An unofficial native Linux port of the Android version of Bean Dreams, made by static
-recompilation. No game code or data is included: you need your own copy of the game's APK
-(Bean Dreams 4.8 for Android).
+recompilation. No game code or data is included (apart from the achievement icons): you
+need your own copy of the game's APK (Bean Dreams 4.8 for Android). The Linux build is
+experimental: it has had less testing than the Windows build, so please report what works and
+what doesn't.
 
 Requirements
 - 64-bit x86 Linux with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3
@@ -393,14 +424,18 @@ Controls (keys are rebindable on the launcher's Controls page)
 - F11 or Alt+Enter: fullscreen. F12: screenshot (saved to the screenshots folder).
   F3: speedrun timer.
 
+Premium
+- Premium mode is always on: the Premium worlds are open.
+
 Not available
-- In-app purchases, ads, leaderboards and cloud saves.
+- Store purchases, ads, leaderboards and cloud saves.
 
 Files
 - game/           your APK copy, the compiled game (bdr_game.so) and saves (game/save)
 - game/bdr_runtime.log, game/install.log   logs to include when reporting a problem
 
-Bean Dreams is (c) Kumobius. This project is not affiliated with or endorsed by Kumobius.
+Bean Dreams and its achievement icons are (c) Kumobius. This project is not affiliated
+with or endorsed by Kumobius.
 Third-party licenses are in the licenses folder.
 """
 
@@ -408,9 +443,9 @@ README_MACOS = """Bean Dreams Recomp {version} for macOS (experimental)
 =====================================================
 
 An unofficial native port of the Android version of Bean Dreams, made by static recompilation.
-No game code or data is included: you need your own copy of the game's APK (Bean Dreams 4.8 for
-Android). The macOS build is experimental and hasn't been tested on a real Mac yet: please report
-what works and what doesn't.
+No game code or data is included (apart from the achievement icons): you need your own copy of
+the game's APK (Bean Dreams 4.8 for Android). The macOS build is experimental and hasn't been
+tested on a real Mac yet: please report what works and what doesn't.
 
 Requirements
 - A Mac with Apple Silicon (M1 or newer) and macOS 13 Ventura or newer.
@@ -445,13 +480,17 @@ Controls
   select, B to go back, Start to pause.
 - F11: fullscreen. F12: screenshot. F3: speedrun timer.
 
+Premium
+- Premium mode is always on: the Premium worlds are open.
+
 Not available
-- In-app purchases, ads, leaderboards and cloud saves.
+- Store purchases, ads, leaderboards and cloud saves.
 
 Reporting problems: include game/bdr_runtime.log and game/install.log from
 ~/Library/Application Support/BeanDreamsRecomp.
 
-Bean Dreams is (c) Kumobius. This project is not affiliated with or endorsed by Kumobius.
+Bean Dreams and its achievement icons are (c) Kumobius. This project is not affiliated
+with or endorsed by Kumobius.
 Third-party licenses are in BeanDreamsRecomp.app/Contents/MacOS/licenses.
 """
 

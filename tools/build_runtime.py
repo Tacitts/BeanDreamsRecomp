@@ -318,6 +318,12 @@ def main() -> None:
             else:
                 shutil.copy2(lib, dst)
     shutil.copy2(os.path.join(ROOT, "runtime", "include", "bdr_cpu.h"), os.path.join(sdk, "include", "bdr_cpu.h"))
+    # achievement icons ((c) Kumobius), next to the program
+    icons = os.path.join(ROOT, "runtime", "res", "achievement-icons")
+    if os.path.isdir(icons):
+        dst = os.path.join(OUT, "achievement-icons")
+        shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(icons, dst, ignore=lambda d, names: [n for n in names if not n.lower().endswith(".png")])
     print(f"built {exe} in {time.time() - t0:.1f}s")
 
 

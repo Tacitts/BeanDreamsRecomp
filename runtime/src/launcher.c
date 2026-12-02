@@ -374,7 +374,7 @@ static void make_fonts(void) {
 enum {
     H_NONE, H_NAV, H_PLAY = 20, H_SAVE, H_QUIT, H_INSTALL, H_SHORTCUT, H_EDIT,
     H_DROP = 40, H_TOGGLE = 80, H_SLIDER = 120, H_CELL = 140, H_DEFAULTS = 200, H_LIST = 210,
-    H_RESTORE = 300, H_BACKUP, H_FOLDER, H_OPEN_GAME, H_OPEN_SHOTS, H_OPEN_LOG, H_OPEN_LICENSES, H_RETITLE, H_UPDATE, H_CHECK_UPDATE,
+    H_RESTORE = 300, H_BACKUP, H_FOLDER, H_OPEN_GAME, H_OPEN_SHOTS, H_OPEN_ICONS, H_OPEN_LOG, H_OPEN_LICENSES, H_RETITLE, H_UPDATE, H_CHECK_UPDATE,
     H_DROP_ITEM = 400, H_DROP_BACKDROP = 499,
 };
 typedef struct { int x0, y0, x1, y1, id; } Hit;
@@ -927,6 +927,39 @@ static void page_saves(void) {
     button(H_FOLDER, "Open folder", x + S_(280), y, S_(130), S_(32), 1, 0);
 }
 
+/* The player's own achievement icons (game/achievement-icons), scaled for the list: full colour for
+ * earned ones, a dim greyscale copy for the rest. Reloaded when the size changes or on request. */
+static RtImage32 *ach_icon[64][2];
+static int ach_icon_px = -1;
+
+static void ach_icons_free(void) {
+    for (int k = 0; k < 64; k++)
+        for (int g = 0; g < 2; g++) { if (ach_icon[k][g]) rt_image_free(ach_icon[k][g]); ach_icon[k][g] = NULL; }
+    ach_icon_px = -1;
+}
+
+static void ach_icons_load(const RtAchievement *all, int total, int px) {
+    if (px == ach_icon_px) return;
+    ach_icons_free();
+    ach_icon_px = px;
+    for (int k = 0; k < total && k < 64; k++) {
+        RtImage32 *src = rt_achievement_icon(all[k].id);
+        if (!src) continue;
+        RtImage32 *c = rt_image_resample(src, 0, 0, (float)src->w, (float)src->h, px, px);
+        rt_image_free(src);
+        RtImage32 *g = rt_image_new(px, px);
+        for (int i = 0; i < px * px; i++) {
+            const uint8_t *s = c->px + i * 4;
+            uint8_t l = (uint8_t)((s[0] * 29 + s[1] * 150 + s[2] * 77) >> 8);
+            uint8_t *d = g->px + i * 4;
+            d[0] = d[1] = d[2] = l;
+            d[3] = s[3];
+        }
+        ach_icon[k][0] = c;
+        ach_icon[k][1] = g;
+    }
+}
+
 /* All of the game's achievements, earned ones (from game/achievements.txt) first, with their dates. */
 static void page_achievements(void) {
     int x = content_x(), w = content_w(), y = S_(BANNER_H + 54);
@@ -958,16 +991,24 @@ static void page_achievements(void) {
     rrect(x, y + S_(4), w, S_(6), S_(3), 0x34343C, 1);
     if (got) rrect(x, y + S_(4), w * got / total < S_(6) ? S_(6) : w * got / total, S_(6), S_(3), C_ACCENT, 1);
     text("Earned in this port as the game awards them. Ones earned on your phone stayed with Google Play.",
-         f_small, C_DIM, x, y + S_(16), w, S_(20), DT_SINGLELINE | DT_END_ELLIPSIS);
+         f_small, C_DIM, x, y + S_(16), w - S_(140), S_(20), DT_SINGLELINE | DT_END_ELLIPSIS);
+    button(H_OPEN_ICONS, "Icons folder", x + w - S_(130), y + S_(14), S_(130), S_(24), 1, 0);
     y += S_(44);
     int rh = S_(48), rows = 6, lh = rows * rh;
+    ach_icons_load(all, total, S_(36));
     card(x, y, w, lh + S_(2), S_(6), 0x202026, C_BORDER);
     if (ach_scroll > n - rows) ach_scroll = n - rows;
     if (ach_scroll < 0) ach_scroll = 0;
     for (int i = 0; i < rows && ach_scroll + i < n; i++) {
         int k = order[ach_scroll + i], ry = y + S_(1) + i * rh, on = earned_date[k][0] != 0;
         if (i) fill(x + S_(12), ry, w - S_(24), 1, 0x2C2C34);
-        if (on) {
+        if (ach_icon[k][0]) {   /* the player's own icon */
+            blit(ach_icon[k][on ? 0 : 1], x + S_(8), ry + (rh - ach_icon_px) / 2, on ? 1.0f : 0.45f);
+            if (on) {   /* small check badge on the corner */
+                circle(x + S_(40), ry + rh / 2 + S_(13), S_(7), C_ACCENT);
+                text("✓", f_small, 0xFFFFFF, x + S_(33), ry + rh / 2 + S_(6), S_(14), S_(14), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+        } else if (on) {
             circle(x + S_(26), ry + rh / 2, S_(11), C_ACCENT);
             text("✓", f_btn, 0xFFFFFF, x + S_(15), ry, S_(22), rh, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else {
@@ -1231,6 +1272,14 @@ static void click(int id, int mx) {
     else if (id == H_FOLDER) { char p[OS_PATH]; os_open_folder(game_path(p, "save-backups")); }
     else if (id == H_OPEN_GAME) os_open_folder(os_game_dir());
     else if (id == H_OPEN_SHOTS) { char p[OS_PATH]; os_open_folder(os_join(p, sizeof p, os_data_dir(), "screenshots", NULL)); }
+    else if (id == H_OPEN_ICONS) {   /* create it if needed, open it, and pick up new icons */
+        char p[OS_PATH];
+        os_join(p, sizeof p, os_game_dir(), "achievement-icons", NULL);
+        os_mkdir(os_game_dir());
+        os_mkdir(p);
+        os_open_folder(p);
+        ach_icons_free();
+    }
     else if (id == H_OPEN_LOG) {
         char p[OS_PATH];
         if (os_exists(game_path(p, "bdr_runtime.log"))) os_open_file(p); else say("No log yet: it is written when you play");

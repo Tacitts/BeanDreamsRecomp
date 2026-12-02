@@ -284,6 +284,11 @@ jobs:
     needs: [linux, windows, macos]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/release-notes.md
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -295,4 +300,4 @@ jobs:
         run: |
           ls -l dist
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "Bean Dreams Recomp $GITHUB_REF_NAME" --generate-notes
+            --title "Bean Dreams Recomp $GITHUB_REF_NAME" --notes-file .github/release-notes.md
