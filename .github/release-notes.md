@@ -31,7 +31,7 @@ issue with what you find (include `game/bdr_runtime.log`).
 - The full game: intro, cutscenes, menus, all levels, music and sound, saves
 - Any window size or aspect ratio, windowed, borderless or exclusive fullscreen
 - Controllers using the game's own controller mode, vibration, and a rebindable keyboard
-- Premium mode always on: the Premium worlds are open
+- Premium mode always on: each Premium world opens with the island it connects to
 - All 31 achievements with their icons, pop-ups and an achievements menu
 - Speedrun timer, screenshots, automatic save backups, and updates through the launcher
 

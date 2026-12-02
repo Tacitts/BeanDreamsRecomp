@@ -367,7 +367,7 @@ Saves and achievements
   game\\achievement-icons (the "Icons folder" button on the Achievements page opens it).
 
 Premium
-- Premium mode is always on: the Premium worlds are open.
+- Premium mode is always on: each Premium world opens with the island it connects to.
 
 Not available
 - Store purchases, ads, leaderboards and cloud saves.
@@ -425,7 +425,7 @@ Controls (keys are rebindable on the launcher's Controls page)
   F3: speedrun timer.
 
 Premium
-- Premium mode is always on: the Premium worlds are open.
+- Premium mode is always on: each Premium world opens with the island it connects to.
 
 Not available
 - Store purchases, ads, leaderboards and cloud saves.
@@ -481,7 +481,7 @@ Controls
 - F11: fullscreen. F12: screenshot. F3: speedrun timer.
 
 Premium
-- Premium mode is always on: the Premium worlds are open.
+- Premium mode is always on: each Premium world opens with the island it connects to.
 
 Not available
 - Store purchases, ads, leaderboards and cloud saves.

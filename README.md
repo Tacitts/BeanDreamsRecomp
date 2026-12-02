@@ -16,7 +16,7 @@ launcher translates the code from your APK on your own PC the first time you ins
 - Render scale with smooth or crisp-pixel filtering, MSAA
 - Xbox controller using the game's own controller mode (highlighted menus, d-pad and stick to pick
   levels, stick panning on the world map), vibration, and a rebindable keyboard
-- Premium mode always on: the Premium worlds are open
+- Premium mode always on: each Premium world opens with the island it connects to
 - All 31 achievements, with their icons, pop-ups and an achievements menu
 - Speedrun timer, PNG screenshots, automatic save backups with restore
 - A launcher for installing the game, settings, controls, saves, achievements and updates
