@@ -2,9 +2,10 @@
 
 How the port works, how to build it, and the tools for testing and debugging it.
 
-**No game code or data belongs in this repository.** Everything taken from the APK (the translated
-code, analysis output, textures, the title-screen banner and the icon) is produced on the player's
-PC and stays under `build/` or the install's `game\` folder, which are git-ignored.
+**No game code or data belongs in this repository**, apart from the game's icon (`runtime/res/app.ico`)
+and the achievement icons (`runtime/res/achievement-icons`), (c) Kumobius. Everything taken from the APK
+(the translated code, analysis output, textures and the title-screen banner) is produced on the
+player's PC and stays under `build/` or the install's `game\` folder, which are git-ignored.
 
 ## How it works
 1. **Analyze**: read `lib/arm64-v8a/libKumoGame.so` from the APK and find every function
@@ -65,7 +66,8 @@ PC and stays under `build/` or the install's `game\` folder, which are git-ignor
   and POSIX versions (`libc_io.c`). The shortcut is a `.lnk` on Windows and a `.desktop` entry on Linux.
 - **Launcher** (`runtime/src/launcher.c`, `image.c`): an SDL3 window drawn by hand into a pixel buffer. The banner is the game's
   own title screen, rendered by `--grab-title` in a hidden window on a copy of the save; the window and
-  shortcut icon is the game's icon from the player's APK. Neither is shipped.
+  shortcut icon is the game's icon (the exe's own icon on Windows; elsewhere taken from the player's APK).
+  The banner isn't shipped.
 - **Overlay** (`runtime/src/overlay.c`, `features.c`): speedrun timer, pop-ups and the achievements menu,
   drawn with their own GL state saved and restored around the game's.
 
@@ -83,10 +85,7 @@ python -I tools/install_game.py path\to\bean-dreams.apk --game build\runtime\gam
 build\runtime\BeanDreamsRecomp.exe
 ```
 
-Release builds take the exe's icon from the game: `--icon-apk path\to\bean-dreams.apk` (or the
-`BDR_ICON_APK` environment variable) writes the APK's launcher icons into `build\rt_gen\game_icon.ico`
-and compiles that in. The icon never goes into the repository; without the option the exe gets the
-project's bean icon (`runtime/res/app.ico`).
+The exe's icon is the game's icon, `runtime/res/app.ico` (the APK's launcher icons, 36 to 192 px).
 
 ### Linux
 Needs Python 3.10+, clang, and SDL3 3.4 and FFmpeg 8.1 install prefixes. SDL3 is built from source
@@ -174,8 +173,7 @@ removed at the next start. The launcher then restarts; if the new version uses a
 the Play page asks for a rebuild.
 
 Pushing a tag like `v0.3.0` makes the GitHub Actions workflow build and package both platforms, then
-its `release` job publishes one release with both archives (the repository secret `GAME_ICON_ICO_BASE64`, a base64 copy of `build\rt_gen\game_icon.ico`, gives the
-exe the game's icon; without it the exe gets the bean icon). By hand, a release needs: a tag like `v0.3.0`,
+its `release` job publishes one release with both archives. By hand, a release needs: a tag like `v0.3.0`,
 the version passed to `build_runtime.py --version` and
 `package.py --version`, and the package archives (each one `BeanDreamsRecomp\` folder) attached as assets.
 

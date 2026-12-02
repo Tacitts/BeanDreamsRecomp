@@ -1,10 +1,6 @@
 # Builds the launcher for Windows, Linux and (experimental) macOS on every push and pull request; a tag
 # like v0.3.0 also publishes a release with the Windows .zip, the Linux .tar.gz and the macOS .zip.
 # No game files are involved: players install the game from their own APK.
-#
-# Optional repository secret GAME_ICON_ICO_BASE64: the game's icon as a base64 .ico, for the exe's
-# icon (make it locally with tools/build_runtime.py --icon-apk, from build/rt_gen/game_icon.ico).
-# Without it the exe keeps the project's bean icon.
 name: Build
 
 on:
@@ -150,15 +146,6 @@ jobs:
         run: |
           if ("${{ github.ref }}" -like "refs/tags/v*") { $v = "${{ github.ref_name }}".Substring(1) } else { $v = "0.0.0" }
           "version=$v" >> $env:GITHUB_OUTPUT
-
-      - name: Game icon
-        env:
-          ICON: ${{ secrets.GAME_ICON_ICO_BASE64 }}
-        if: env.ICON != ''
-        run: |
-          $f = "${{ runner.temp }}\game_icon.ico"
-          [IO.File]::WriteAllBytes($f, [Convert]::FromBase64String($env:ICON))
-          "BDR_ICON_ICO=$f" >> $env:GITHUB_ENV
 
       - name: Build
         run: python -I tools/build_runtime.py --version ${{ steps.ver.outputs.version }}

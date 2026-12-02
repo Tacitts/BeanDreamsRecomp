@@ -77,8 +77,8 @@ def copy_translator(out: str) -> None:
 
 
 ICONS = os.path.join(ROOT, "runtime", "res", "achievement-icons")
-ICONS_NOTE = ("The achievement icons in achievement-icons are (c) Kumobius. They are not covered by\n"
-              "this project's GPL licence.\n")
+ICONS_NOTE = ("The achievement icons in achievement-icons and the program's icon are (c) Kumobius. They are\n"
+              "not covered by this project's GPL licence.\n")
 
 
 def copy_achievement_icons(out: str) -> None:
