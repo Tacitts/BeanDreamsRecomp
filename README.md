@@ -15,6 +15,7 @@ launcher translates the code from your APK on your own PC the first time you ins
 - Render scale with smooth or crisp-pixel filtering, MSAA
 - Xbox controller using the game's own controller mode (highlighted menus, d-pad and stick to pick
   levels, stick panning on the world map), vibration, and a rebindable keyboard
+- Premium mode always on: the Premium worlds are open
 - All 31 achievements, with their icons, pop-ups and an achievements menu
 - Speedrun timer, PNG screenshots, automatic save backups with restore
 - A launcher for installing the game, settings, controls, saves, achievements and updates
@@ -39,7 +40,6 @@ While playing: F11 or Alt+Enter toggles fullscreen, F12 takes a screenshot and F
 timer. On the world map, Y (or Z) zooms out and back in, and View (or Tab) shows achievements.
 
 ## Known issues
-- In-app purchases don't work, so the Premium worlds stay locked
 - Google Play features (leaderboards, cloud saves) don't work; achievements earned on a phone don't
   carry over
 - The game's logic always runs at 60 updates per second, as on the phone; faster displays only show

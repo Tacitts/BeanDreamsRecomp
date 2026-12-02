@@ -106,6 +106,16 @@ const char *rt_jni_string(uint64_t h) {
     return o && o->kind == J_STRING ? o->str : "";
 }
 
+int rt_jni_array_len(uint64_t h) {
+    JObj *o = O(h);
+    return o && o->kind == J_ARRAY ? (int)o->len : 0;
+}
+
+uint64_t rt_jni_array_get(uint64_t h, int i) {
+    JObj *o = O(h);
+    return o && o->kind == J_ARRAY && o->elem == 'L' && i >= 0 && i < o->len ? ((uint64_t *)o->data)[i] : 0;
+}
+
 /* Calls into Java go to the platform layer (platform.c); unhandled ones are logged. */
 static JVal java_call(JMethod *m, JObj *self, const JVal *args) {
     (void)self;

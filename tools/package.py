@@ -291,8 +291,11 @@ Saves and achievements
   their icons. To use different icons, put PNGs named after each achievement in
   game\\achievement-icons (the "Icons folder" button on the Achievements page opens it).
 
+Premium
+- Premium mode is always on: the Premium worlds are open.
+
 Not available
-- In-app purchases, ads, leaderboards and cloud saves.
+- Store purchases, ads, leaderboards and cloud saves.
 
 Files
 - game\\           your APK copy, the compiled game (bdr_game.dll) and saves (game\\save)
@@ -345,8 +348,11 @@ Controls (keys are rebindable on the launcher's Controls page)
 - F11 or Alt+Enter: fullscreen. F12: screenshot (saved to the screenshots folder).
   F3: speedrun timer.
 
+Premium
+- Premium mode is always on: the Premium worlds are open.
+
 Not available
-- In-app purchases, ads, leaderboards and cloud saves.
+- Store purchases, ads, leaderboards and cloud saves.
 
 Files
 - game/           your APK copy, the compiled game (bdr_game.so) and saves (game/save)

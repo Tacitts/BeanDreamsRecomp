@@ -2,6 +2,8 @@
  * Unknown methods fall through to jni.c, which logs them and returns neutral defaults. */
 #include "rt.h"
 
+#include <SDL3/SDL.h>
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,7 +20,28 @@ static void defer(const char *entry, int64_t arg) {
     if (n_pending < 64) { pending[n_pending].entry = entry; pending[n_pending].arg = arg; n_pending++; }
 }
 
+/* Premium is always on: when the game asks the store about its products, the port
+ * reports the Premium product as bought, the same way a Google Play purchase or restore would. */
+static char premium_id[64];
+static int premium_due;
+
+static void premium_from_products(uint64_t products) {
+    int n = rt_jni_array_len(products);
+    for (int i = 0; i < n; i++) {
+        const char *id = rt_jni_string(rt_jni_array_get(products, i));
+        rt_log("platform: store product %s", id);
+        if (!premium_id[0] && SDL_strcasestr(id, "premium")) SDL_strlcpy(premium_id, id, sizeof premium_id);
+    }
+    if (premium_id[0]) premium_due = 1;
+}
+
 void rt_platform_frame(uint64_t (*entry_of)(const char *)) {
+    if (premium_due) {
+        premium_due = 0;
+        uint64_t r = rt_call(entry_of("NativeIapComplete"), 5, rt_jni_env(), 0ull, rt_jni_responder(),
+                             rt_jni_new_string("bdr-premium"), rt_jni_new_string(premium_id));
+        rt_log("platform: Premium (%s) unlocked (game returned %d)", premium_id, (int)r);
+    }
     int n = n_pending;
     n_pending = 0;
     for (int i = 0; i < n; i++) {
@@ -69,8 +92,11 @@ int rt_java_dispatch(const char *method, const char *sig, const RtJVal *args, Rt
     /* network: the remote configuration download is not fetched */
     if (IS("startDownload")) { defer("NativeDownloadFailure", (int64_t)args[0].j); return 1; }
 
-    /* store: unavailable. Nothing is reported as purchased. */
-    if (IS("iapLoadProducts") || IS("iapPurchase") || IS("iapRestore")) return 1;
+    /* store: there is none on PC. Premium is reported as owned (see premium_from_products); nothing else
+     * can be bought. */
+    if (IS("iapLoadProducts")) { premium_from_products(args[0].j); return 1; }
+    if (IS("iapRestore")) { if (premium_id[0]) premium_due = 1; return 1; }
+    if (IS("iapPurchase")) { rt_log("platform: store purchase of %s not available", S(0)); return 1; }
     if (IS("iapCanPurchase")) { ret->j = 0; return 1; }
 
     /* achievements: the game enables its trophy button only when "signed in" to Google Play, and the

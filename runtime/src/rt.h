@@ -206,6 +206,8 @@ void rt_discord_shutdown(void);
 typedef union { uint64_t j; double d; float f; } RtJVal;
 int rt_java_dispatch(const char *method, const char *sig, const RtJVal *args, RtJVal *ret);  /* 1 = handled */
 const char *rt_jni_string(uint64_t handle);
+int rt_jni_array_len(uint64_t handle);               /* Java object arrays (String[] and so on) */
+uint64_t rt_jni_array_get(uint64_t handle, int i);
 void rt_platform_frame(uint64_t (*entry_of)(const char *));
 extern int rt_quit_requested;
 extern int rt_skip_videos;
