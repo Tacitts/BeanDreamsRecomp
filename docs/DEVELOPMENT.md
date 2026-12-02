@@ -72,7 +72,7 @@ PC and stays under `build/` or the install's `game\` folder, which are git-ignor
 Needs Windows, Python 3.10+, [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), the SDL3 mingw
 development package and an FFmpeg 8.1 LGPL shared build (`ffmpeg-n8.1-latest-win64-lgpl-shared-8.1` from
 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), unpacked into
-`%LOCALAPPDATA%\Programsfmpeg-8.1-lgpl\`; or `--ffmpeg DIR` / `BDR_FFMPEG`). All are found
+`%LOCALAPPDATA%\Programs\ffmpeg-8.1-lgpl\`; or `--ffmpeg DIR` / `BDR_FFMPEG`). All are found
 automatically in `%LOCALAPPDATA%\Programs`. `.github/workflows/build.yml` does the same on GitHub Actions.
 
 ```
@@ -128,8 +128,9 @@ the next start. The launcher then restarts; if the new version uses a different 
 the Play page asks for a rebuild.
 
 Pushing a tag like `v0.3.0` makes the GitHub Actions workflow build, package and publish the release
-(the repository secret `GAME_ICON_ICO_BASE64`, a base64 copy of `buildt_gen\game_icon.ico`, gives the
-exe the game's icon; without it the exe gets the bean icon). By hand, a release needs: a tag like `v0.3.0`, the version passed to `build_runtime.py --version` and
+(the repository secret `GAME_ICON_ICO_BASE64`, a base64 copy of `build\rt_gen\game_icon.ico`, gives the
+exe the game's icon; without it the exe gets the bean icon). By hand, a release needs: a tag like `v0.3.0`,
+the version passed to `build_runtime.py --version` and
 `package.py --version`, and the package zip (one `BeanDreamsRecomp\` folder) attached as an asset.
 
 Testing: `BDR_UPDATE_API=<url>` points the check at another releases endpoint, and
