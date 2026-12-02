@@ -252,12 +252,22 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Build
+        timeout-minutes: 30
         run: |
           D="${{ runner.temp }}/deps"
           python3 -I tools/build_runtime.py --sdl "$D/sdl3" --ffmpeg "$D/ffmpeg" --angle "${{ runner.temp }}/angle" --version ${{ steps.ver.outputs.version }}
           otool -L build/runtime/BeanDreamsRecomp
-          # loads every bundled library and exits (no game needed)
-          ./build/runtime/BeanDreamsRecomp --apply-update /nonexistent.zip || true
+          # loads every bundled library, runs tar and exits (no game needed); a stack sample if it hangs
+          ./build/runtime/BeanDreamsRecomp --apply-update /nonexistent.zip &
+          pid=$!
+          for i in $(seq 120); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+          if kill -0 $pid 2>/dev/null; then
+            echo "::error::the program did not exit within 2 minutes"
+            sample $pid 3 -file /dev/stdout || true
+            ps -ax -o pid,ppid,stat,command | grep -i -E "tar|BeanDreams" || true
+            kill -9 $pid; exit 1
+          fi
+          wait $pid || true
 
       - name: Package
         run: |
