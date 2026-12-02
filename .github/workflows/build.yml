@@ -203,6 +203,7 @@ jobs:
           A="${{ runner.temp }}/angle"; mkdir -p "$A"
           git clone -q --depth 1 https://chromium.googlesource.com/chromium/tools/depot_tools.git
           export PATH="$PWD/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0
+          ensure_bootstrap   # sets up depot_tools' own python, which gclient hooks such as configure_siso need
           git init -q angle-src && cd angle-src
           git fetch -q --depth 1 https://chromium.googlesource.com/angle/angle "$ANGLE_COMMIT" && git checkout -q FETCH_HEAD
           python3 scripts/bootstrap.py
