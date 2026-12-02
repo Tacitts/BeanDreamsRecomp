@@ -134,7 +134,7 @@ int rt_game_needs_rebuild(void);        /* installed with an older translator */
 int rt_launcher_run(void);          /* 1 = Play pressed */
 int rt_install_cli(const char *apk);  /* installer without the window; returns exit code */
 void rt_log_set_path(const char *path);
-#define BDR_TRANSLATOR_VERSION 4         /* must match tools/install_game.py */
+#define BDR_TRANSLATOR_VERSION 5         /* must match tools/install_game.py */
 
 /* images (image.c): 32-bit BGRA, straight alpha, rows top-down */
 typedef struct { int w, h; uint8_t *px; } RtImage32;

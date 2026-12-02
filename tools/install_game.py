@@ -36,7 +36,7 @@ GAME_LIB = "bdr_game.dll" if IS_WIN else "bdr_game.dylib" if IS_MAC else "bdr_ga
 # exported from the game library; the runtime finds them by name
 EXPORT = ('#if defined(_WIN32)\n#define BDR_EXPORT __declspec(dllexport)\n#else\n'
           '#define BDR_EXPORT __attribute__((visibility("default")))\n#endif\n')
-TRANSLATOR_VERSION = 4   # must match BDR_TRANSLATOR_VERSION in runtime/src/rt.h (2: entry hooks for extras)
+TRANSLATOR_VERSION = 5   # must match BDR_TRANSLATOR_VERSION in runtime/src/rt.h (2: entry hooks for extras)
 KNOWN_BUILDS = {
     "1ec34a5353c9b6f4f94def79d651793b40f006ee68fbe2189aa204c742e832ec": "Bean Dreams 4.8 (Android, arm64)",
 }

@@ -296,6 +296,70 @@ int rt_features_map_zoomed_out(void) {
     return *(const int *)PTR(map_camera + 0x168) == 1;
 }
 
+/* Premium islands open in the usual order. With Premium owned, the game opens every Premium island at
+ * once: buying it marks all their bridges as bought, and LevelSelectController::CanUnlockIsland
+ * answers yes for a Premium island whatever is around it. The port puts the usual rule back: a
+ * Premium island opens only once the island before it (where its bridge starts) is open. */
+static uint64_t f_bridge_iap, f_bridge_before, f_island_iap, f_island_before, f_island_unlocked, f_bridge_state,
+    f_bridge_unavailable;
+
+static int premium_order_ready(void) {
+    if (!f_bridge_iap) {
+        f_bridge_iap = rt_symbol("_ZNK3App17LevelSelectBridge10IsUsingIapEv");
+        f_bridge_before = rt_symbol("_ZNK3App17LevelSelectBridge15GetIslandBeforeEv");
+        f_island_iap = rt_symbol("_ZNK3App20LevelSelectIslandBox19IsUnlockableWithIapEv");
+        f_island_before = rt_symbol("_ZNK3App20LevelSelectIslandBox15GetIslandBeforeEv");
+        f_island_unlocked = rt_symbol("_ZNK3App20LevelSelectIslandBox10IsUnlockedEv");
+        f_bridge_state = rt_symbol("_ZN3App17LevelSelectBridge8SetStateENS_22LevelSelectBridgeState4TypeE");
+        f_bridge_unavailable = rt_symbol("_ZN3App17LevelSelectBridge15ShowUnavailableEv");
+    }
+    return f_bridge_iap && f_bridge_before && f_island_iap && f_island_before && f_island_unlocked &&
+           f_bridge_state && f_bridge_unavailable;
+}
+
+/* Map set-up, just before LevelSelectController::HandleExistingBricks(bought_bridges, ...): a Premium
+ * bridge marked as bought whose starting island is still locked goes back to locked. */
+void bdr_hook_map_islands(CPU *c) {
+    if (!premium_order_ready()) return;
+    CPU saved = *c;   /* the game's own call continues after this with its arguments intact */
+    uint64_t *bought = PTR(saved.x[1]);   /* std::vector<LevelSelectBridge *>: begin, end, capacity */
+    for (int changed = 1; changed;) {   /* again until nothing changes, in case one depends on another */
+        changed = 0;
+        for (uint64_t it = bought[0]; it < bought[1];) {
+            uint64_t bridge = *(uint64_t *)PTR(it), island = 0;
+            if ((rt_call(f_bridge_iap, 1, bridge) & 1) && (island = rt_call(f_bridge_before, 1, bridge)) &&
+                !(rt_call(f_island_unlocked, 1, island) & 1)) {
+                rt_call(f_bridge_state, 2, bridge, (uint64_t)1);   /* LevelSelectBridgeState: 1 locked */
+                rt_call(f_bridge_unavailable, 1, bridge);
+                memmove(PTR(it), PTR(it + 8), bought[1] - it - 8);
+                bought[1] -= 8;
+                changed = 1;
+            }
+            else it += 8;
+        }
+    }
+    *c = saved;
+}
+
+/* LevelSelectController::CanUnlockIsland(island, opening): no for a Premium island while the island
+ * before it is locked and not among the islands opening now; anything else is the game's own answer. */
+int bdr_hook_can_unlock_island(CPU *c) {
+    if (!premium_order_ready()) return 0;
+    CPU saved = *c;
+    uint64_t island = saved.x[1], before = 0;
+    int no = (rt_call(f_island_iap, 1, island) & 1) && !(rt_call(f_island_unlocked, 1, island) & 1) &&
+             (before = rt_call(f_island_before, 1, island)) && !(rt_call(f_island_unlocked, 1, before) & 1);
+    if (no) {
+        const uint64_t *opening = PTR(saved.x[2]);   /* std::vector<LevelSelectIslandBox *> */
+        for (uint64_t it = opening[0]; it < opening[1]; it += 8)
+            if (*(const uint64_t *)PTR(it) == before) no = 0;
+    }
+    *c = saved;
+    if (!no) return 0;
+    c->x[0] = 0;
+    return 1;
+}
+
 void bdr_hook_level_complete(CPU *c) {
     if (!level_end) {
         level_end = game_clock > 0 ? game_clock : 1e-9;

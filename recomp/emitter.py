@@ -27,8 +27,19 @@ ENTRY_HOOKS = {
     "_ZN3App15BeanGameManager15OnLevelCompleteEiibiib": "bdr_hook_level_complete",
     # world map camera: lets the runtime know whether the map is zoomed out (stick panning)
     "_ZN3App27LevelSelectCameraController12SetZoomLevelENS_20LevelSelectZoomLevel4TypeEb": "bdr_hook_map_zoom",
+    # world map set-up: Premium islands open in the usual order
+    "_ZN3App21LevelSelectController20HandleExistingBricksERKNSt6__ndk16vectorIPNS_17LevelSelectBridgeENS1_9allocatorIS4_EEEERNS2_IPNS_26LevelSelectButtonBehaviourENS5_ISB_EEEERNS2_INS1_5tupleIJiSB_EEENS5_ISG_EEEERNS2_IPNS_20LevelSelectIslandBoxENS5_ISL_EEEE":
+        "bdr_hook_map_islands",
     "_ZN12ZAchievement25AndroidAchievementManager10SetPendingERKNSt6__ndk16vectorINS1_12basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEENS6_IS8_EEEERKNS2_INS1_4pairIS8_lEENS6_ISE_EEEE":
         "bdr_hook_achievements_pending",
+}
+
+# Runtime hooks that may answer for the guest function: a nonzero result returns at once, with x0 as
+# the hook set it. Only for functions without landing pads.
+RETURN_HOOKS = {
+    # world map: a Premium island opens only after the island before it
+    "_ZNK3App21LevelSelectController15CanUnlockIslandEPNS_20LevelSelectIslandBoxERNSt6__ndk16vectorIS2_NS3_9allocatorIS2_EEEE":
+        "bdr_hook_can_unlock_island",
 }
 
 # libgcc unwinder entry points that finish with __builtin_eh_return: their epilogue sets sp and
@@ -287,6 +298,10 @@ class Program:
         hook = ENTRY_HOOKS.get(name)
         if hook:
             out.append(f"  {hook}(c);")
+        hook = RETURN_HOOKS.get(name)
+        if hook:
+            assert not pads and not eh_return, name
+            out.append(f"  if ({hook}(c)) return;")
 
         def branch_to(t: int, ins: a64.Insn) -> str:
             if intra(t):
