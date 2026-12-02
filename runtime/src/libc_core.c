@@ -8,9 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#include <windows.h>
-#endif
+#include <SDL3/SDL.h>
 
 /* ------------------------------------------------------------ memory
  * Every block carries a 16-byte header {raw pointer, size} just below the returned pointer, so
@@ -424,16 +422,16 @@ IMPORT(__cxa_atexit) {
 IMPORT(__cxa_finalize) { (void)c; }
 
 IMPORT(getenv) { RET(0); (void)ARG(0); }
-IMPORT(getpid) { RET(GetCurrentProcessId()); }
+IMPORT(getpid) { RET(4242); }   /* the game only uses it for seeding and logs */
 IMPORT(geteuid) { RET(10123); }
 IMPORT(sysconf) {
     switch ((int)ARG(0)) {
     case 0x27: RET(4096); break;                 /* _SC_PAGESIZE */
     case 0x60: case 0x61: {                      /* _SC_NPROCESSORS_CONF / ONLN */
-        SYSTEM_INFO si; GetSystemInfo(&si); RET(si.dwNumberOfProcessors); break;
+        RET(SDL_GetNumLogicalCPUCores()); break;
     }
     case 0x6: RET(100); break;                   /* _SC_CLK_TCK */
     default: rt_log("sysconf(%d) not implemented", (int)ARG(0)); RET(-1); break;
     }
 }
-IMPORT(sched_yield) { SwitchToThread(); RET(0); }
+IMPORT(sched_yield) { SDL_Delay(0); RET(0); }

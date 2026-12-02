@@ -438,9 +438,19 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
 void rt_install_crash_handler(void) { AddVectoredExceptionHandler(1, crash_handler); }
 #else
 #include <signal.h>
+#if defined(__linux__) && defined(__x86_64__)
+#include <ucontext.h>
+#endif
 static void crash_signal(int sig, siginfo_t *info, void *uc) {
-    (void)uc;
     rt_log("CRASH: signal %d, fault address %p", sig, info ? info->si_addr : NULL);
+#if defined(__linux__) && defined(__x86_64__)
+    uintptr_t rip = (uintptr_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP];
+    uint64_t g = guest_function_at_host(rip);
+    rt_log("  at host %p", (void *)rip);
+    if (g != ~0ull) rt_log("  in translated function %s", rt_symbol_name(rt_img.base + g));
+#else
+    (void)uc;
+#endif
     CPU *c = &rt_thread_current()->cpu;
     rt_log("  guest lr %s", rt_symbol_name(c->x[30]));
     fflush(stderr);
