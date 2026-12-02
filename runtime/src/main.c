@@ -595,7 +595,14 @@ int main(int argc, char **argv) {
             int use_msaa = msaa && !(attempt & 1);
             if (attempt >= 2 && !strcmp(renderer, "native")) break;
             if (!use_msaa && msaa && attempt == 1) rt_log("GL: retrying without anti-aliasing");
-            if (angle) SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
+            if (angle) {
+                SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
+#ifdef __APPLE__   /* ANGLE (Metal) ships inside the app, next to the program */
+                char egl[OS_PATH], gles[OS_PATH];
+                SDL_SetHint(SDL_HINT_EGL_LIBRARY, os_join(egl, sizeof egl, os_exe_dir(), "libEGL.dylib", NULL));
+                SDL_SetHint(SDL_HINT_OPENGL_LIBRARY, os_join(gles, sizeof gles, os_exe_dir(), "libGLESv2.dylib", NULL));
+#endif
+            }
             SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, use_msaa ? 1 : 0);
             SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, use_msaa ? msaa : 0);
             SDL_PropertiesID props = SDL_CreateProperties();

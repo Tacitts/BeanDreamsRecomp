@@ -24,6 +24,7 @@ import glob
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -110,14 +111,88 @@ def main() -> None:
     ap.add_argument("--mingw")
     ap.add_argument("--python")
     ap.add_argument("--sdl", help="Windows: SDL3 mingw devel package; Linux: the SDL3 install prefix (licence)")
-    ap.add_argument("--ffmpeg", help="Linux: the FFmpeg install prefix the runtime was built with (licence)")
+    ap.add_argument("--ffmpeg", help="Linux / macOS: the FFmpeg install prefix the runtime was built with (licence)")
+    ap.add_argument("--angle", help="macOS: the ANGLE folder the runtime was built with (licence)")
     ap.add_argument("--version", default="0.2.0")
     ap.add_argument("--no-zip", action="store_true")
     args = ap.parse_args()
     if IS_WIN:
         package_windows(args)
+    elif sys.platform == "darwin":
+        package_macos(args)
     else:
         package_linux(args)
+
+
+INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Bean Dreams</string>
+  <key>CFBundleDisplayName</key><string>Bean Dreams</string>
+  <key>CFBundleExecutable</key><string>BeanDreamsRecomp</string>
+  <key>CFBundleIdentifier</key><string>io.github.tacitts.beandreamsrecomp</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>{version}</string>
+  <key>CFBundleVersion</key><string>{version}</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"""
+
+
+def package_macos(args) -> None:
+    """BeanDreamsRecomp.app with everything in Contents/MacOS (the launcher finds its tools next to itself),
+    zipped with a README. The player's files go to ~/Library/Application Support/BeanDreamsRecomp."""
+    exe = os.path.join(RUNTIME, NAME)
+    if not os.path.exists(exe):
+        raise SystemExit("run tools/build_runtime.py first")
+    # libraries by install name (libSDL3.0.dylib, libavcodec.62.dylib) plus ANGLE
+    libs = [f for f in os.listdir(RUNTIME) if re.fullmatch(r"lib.+\.\d+\.dylib", f)]
+    libs += [f for f in ("libEGL.dylib", "libGLESv2.dylib") if os.path.exists(os.path.join(RUNTIME, f))]
+    for need in ("libSDL3.", "libavcodec.", "libEGL.", "libGLESv2."):
+        if not any(f.startswith(need) for f in libs):
+            raise SystemExit(f"{need}*dylib is not in build/runtime: build with --sdl, --ffmpeg and --angle")
+
+    os.makedirs(DIST, exist_ok=True)
+    top = os.path.join(DIST, NAME)
+    fresh_dir(top)
+    app = os.path.join(top, f"{NAME}.app")
+    macos = os.path.join(app, "Contents", "MacOS")
+    copy(exe, os.path.join(macos, NAME))
+    for f in libs:
+        copy(os.path.join(RUNTIME, f), os.path.join(macos, f))   # follows symlinks
+    shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(macos, "sdk"))
+    copy_translator(macos)
+    copy_achievement_icons(macos)
+    with open(os.path.join(app, "Contents", "Info.plist"), "w", encoding="utf-8") as fh:
+        fh.write(INFO_PLIST.format(version=args.version))
+
+    lic = os.path.join(macos, "licenses")
+    found = {
+        "SDL3.txt": glob.glob(os.path.join(args.sdl or "-", "share", "licenses", "SDL3", "LICENSE.txt")),
+        "FFmpeg-LGPL.txt": glob.glob(os.path.join(args.ffmpeg or "-", "LICENSE.txt")),
+        "ANGLE.txt": glob.glob(os.path.join(args.angle or "-", "LICENSE")),
+    }
+    for name, hits in found.items():
+        if hits:
+            copy(hits[0], os.path.join(lic, name))
+        else:
+            print(f"note: {name} not found")
+    copy(os.path.join(ROOT, "runtime", "res", "fonts", "OFL.txt"), os.path.join(lic, "Inter-OFL.txt"))
+    with open(os.path.join(top, "README.txt"), "w", encoding="utf-8") as fh:
+        fh.write(README_MACOS.format(version=args.version))
+
+    report_size(top)
+    if not args.no_zip:
+        zpath = os.path.join(DIST, f"{NAME}-{args.version}-macos-arm64.zip")
+        if os.path.exists(zpath):
+            os.remove(zpath)
+        # ditto keeps file modes and the app's code signatures, which Finder's unzip expects
+        subprocess.run(["ditto", "-c", "-k", "--keepParent", top, zpath], check=True)
+        print(f"zipped {zpath} ({os.path.getsize(zpath) / 1e6:.0f} MB)")
 
 
 def package_linux(args) -> None:
@@ -307,13 +382,14 @@ with or endorsed by Kumobius.
 Third-party licenses are in the licenses folder.
 """
 
-README_LINUX = """Bean Dreams Recomp {version} for Linux
-========================================
+README_LINUX = """Bean Dreams Recomp {version} for Linux (experimental)
+=====================================================
 
 An unofficial native Linux port of the Android version of Bean Dreams, made by static
 recompilation. No game code or data is included (apart from the achievement icons): you
-need your own copy of the game's APK
-(Bean Dreams 4.8 for Android).
+need your own copy of the game's APK (Bean Dreams 4.8 for Android). The Linux build is
+experimental: it has had less testing than the Windows build, so please report what works and
+what doesn't.
 
 Requirements
 - 64-bit x86 Linux with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3
@@ -361,6 +437,61 @@ Files
 Bean Dreams and its achievement icons are (c) Kumobius. This project is not affiliated
 with or endorsed by Kumobius.
 Third-party licenses are in the licenses folder.
+"""
+
+README_MACOS = """Bean Dreams Recomp {version} for macOS (experimental)
+=====================================================
+
+An unofficial native port of the Android version of Bean Dreams, made by static recompilation.
+No game code or data is included (apart from the achievement icons): you need your own copy of
+the game's APK (Bean Dreams 4.8 for Android). The macOS build is experimental and hasn't been
+tested on a real Mac yet: please report what works and what doesn't.
+
+Requirements
+- A Mac with Apple Silicon (M1 or newer) and macOS 13 Ventura or newer.
+- Apple's Command Line Tools (Python 3 and clang), used once to build the game from your APK.
+  Install them by running this in Terminal:  xcode-select --install
+
+Getting started
+1. Move BeanDreamsRecomp.app to your Applications folder (or anywhere you like).
+2. The app isn't signed by Apple, so macOS blocks it the first time. Either right-click it, choose
+   Open and confirm, or run this in Terminal once:
+       xattr -dr com.apple.quarantine /Applications/BeanDreamsRecomp.app
+3. Open the app. In the launcher, click "Choose APK..." (or drop the APK on the window) and select
+   your Bean Dreams APK. The launcher translates the game's ARM64 code to C and compiles it with
+   clang. This takes a minute or two and only happens once.
+4. Press PLAY (or Return).
+
+Your files: the installed game, saves, settings and screenshots are kept in
+~/Library/Application Support/BeanDreamsRecomp, so replacing the app keeps them.
+
+Updates: the launcher checks this project's GitHub releases. On macOS it opens the download page;
+replace the app with the new one.
+
+Graphics: macOS has no OpenGL ES of its own, so the game uses ANGLE (OpenGL ES on Metal), included
+in the app.
+
+Controls
+- The bean bounces by itself; you steer it left and right.
+- Mouse or trackpad: a click is a finger (menus work like the touch screen).
+- Keyboard: Left/A and Right/D steer and move through menus, Up/Down move through menus,
+  Space/Return select, Esc goes back / pauses. Keys are rebindable on the launcher's Controls page.
+- Controllers (Xbox, PlayStation, and others macOS supports): d-pad or left stick to steer, A to
+  select, B to go back, Start to pause.
+- F11: fullscreen. F12: screenshot. F3: speedrun timer.
+
+Premium
+- Premium mode is always on: the Premium worlds are open.
+
+Not available
+- Store purchases, ads, leaderboards and cloud saves.
+
+Reporting problems: include game/bdr_runtime.log and game/install.log from
+~/Library/Application Support/BeanDreamsRecomp.
+
+Bean Dreams and its achievement icons are (c) Kumobius. This project is not affiliated
+with or endorsed by Kumobius.
+Third-party licenses are in BeanDreamsRecomp.app/Contents/MacOS/licenses.
 """
 
 if __name__ == "__main__":

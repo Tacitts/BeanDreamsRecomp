@@ -438,13 +438,22 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
 void rt_install_crash_handler(void) { AddVectoredExceptionHandler(1, crash_handler); }
 #else
 #include <signal.h>
-#if defined(__linux__) && defined(__x86_64__)
+#if (defined(__linux__) && defined(__x86_64__)) || (defined(__APPLE__) && defined(__aarch64__))
+#ifdef __APPLE__
+#include <sys/ucontext.h>   /* <ucontext.h> is the deprecated API, an error without _XOPEN_SOURCE */
+#else
 #include <ucontext.h>
+#endif
+#define HAVE_CRASH_PC 1
 #endif
 static void crash_signal(int sig, siginfo_t *info, void *uc) {
     rt_log("CRASH: signal %d, fault address %p", sig, info ? info->si_addr : NULL);
-#if defined(__linux__) && defined(__x86_64__)
+#ifdef HAVE_CRASH_PC
+#ifdef __APPLE__
+    uintptr_t rip = (uintptr_t)((ucontext_t *)uc)->uc_mcontext->__ss.__pc;
+#else
     uintptr_t rip = (uintptr_t)((ucontext_t *)uc)->uc_mcontext.gregs[REG_RIP];
+#endif
     uint64_t g = guest_function_at_host(rip);
     rt_log("  at host %p", (void *)rip);
     if (g != ~0ull) rt_log("  in translated function %s", rt_symbol_name(rt_img.base + g));

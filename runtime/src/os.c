@@ -193,19 +193,26 @@ int os_run(const char *const *argv, const char *cwd, void (*line)(void *ctx, con
     if (cwd) SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, cwd);
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
     SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
-    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);   /* no console window */
+#ifdef _WIN32
+    /* no console window. Elsewhere a background child is never reaped: SDL then polls kill(pid, 0), which
+     * keeps succeeding on the zombie, so waiting would never end (and the exit code would always be 0). */
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+#endif
     SDL_Process *p = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     if (!p) return -1;
     SDL_IOStream *out = SDL_GetProcessOutput(p);
     char buf[4096], ln[4096];
     size_t ll = 0;
-    int code = -1;
+    int code = -1, exited = 0;
     for (;;) {
         if (cancel && *cancel) { SDL_KillProcess(p, true); break; }
         size_t n = out ? SDL_ReadIO(out, buf, sizeof buf) : 0;
         if (n == 0) {
             if (!out || SDL_GetIOStatus(out) == SDL_IO_STATUS_EOF || SDL_GetIOStatus(out) == SDL_IO_STATUS_ERROR) break;
+            /* the pipe does not always report EOF (macOS): stop once the program has exited and its output is read */
+            if (exited) break;
+            if (SDL_WaitProcess(p, false, &code)) { exited = 1; continue; }
             SDL_Delay(5);
             continue;
         }

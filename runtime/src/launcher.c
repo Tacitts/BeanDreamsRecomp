@@ -126,6 +126,10 @@ static int run_script(const char *script, const char *const *args, const char *l
     int code = os_run(argv, os_exe_dir(), script_line, &c, NULL);
 #ifdef _WIN32
     if (code < 0) snprintf(last_error, sizeof last_error, "Could not start %s.", python);
+#elif defined(__APPLE__)
+    if (code < 0)
+        snprintf(last_error, sizeof last_error, "Python 3 was not found. Install Apple's Command Line Tools (run "
+                                                "xcode-select --install in Terminal), then try again.");
 #else
     if (code < 0)
         snprintf(last_error, sizeof last_error, "Python 3 was not found. Install python3 and clang with your package "

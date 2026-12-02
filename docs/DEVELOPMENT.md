@@ -107,6 +107,31 @@ runtime's symbols undefined, so they resolve against the executable (`-rdynamic`
 testing (WSLg shows the window), but its remote display lags and makes the sound crackle. That's
 WSL, not the port: a plain SDL program does the same once its window redraws every frame.
 
+### macOS (experimental)
+Apple Silicon only. Needs Xcode's Command Line Tools, SDL3 3.4 (built with CMake for arm64), an FFmpeg
+8.1 build and ANGLE's `libEGL.dylib` / `libGLESv2.dylib`. macOS has no OpenGL ES, so the game always
+renders through ANGLE on Metal. The CI `macos` job is the recipe:
+- **FFmpeg**: built from source with only what the game's media needs (AAC, H.264, the MP4/M4A demuxer),
+  LGPL, with `--install-name-dir=@rpath`.
+- **ANGLE**: built from source (`ANGLE_COMMIT`, a Chromium release branch) with only the Metal backend,
+  since Chromium no longer ships it as separate libraries. It takes a while the first time and is
+  cached after that.
+- **Check**: `.github/ci/gles_check.c` confirms SDL gets an OpenGL ES 2 context through them.
+
+```
+python3 -I tools/build_runtime.py --sdl SDL_PREFIX --ffmpeg FFMPEG_PREFIX --angle ANGLE_DIR
+python3 -I tools/package.py --sdl SDL_PREFIX --ffmpeg FFMPEG_PREFIX --angle ANGLE_DIR --version 0.2.0
+```
+
+The package is `BeanDreamsRecomp.app`, with the program, its libraries, the translator and the SDK all in
+`Contents/MacOS` (the launcher looks for its tools next to itself), zipped with `ditto` as
+`BeanDreamsRecomp-<ver>-macos-arm64.zip`. An .app is read-only and macOS may run a downloaded one
+from a randomised copy, so `os_data_dir()` is `~/Library/Application Support/BeanDreamsRecomp` there.
+The game, settings and screenshots go in that folder, and the updater opens the release page instead
+of replacing files. The game library is `bdr_game.dylib`, linked with `-undefined dynamic_lookup`
+against the executable (`-export_dynamic`). The app isn't signed or notarized; each binary carries
+the linker's ad-hoc signature.
+
 The translator on its own:
 
 ```

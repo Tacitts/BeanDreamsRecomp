@@ -180,6 +180,7 @@ def main() -> None:
     ap.add_argument("--mingw", help="Windows: llvm-mingw root")
     ap.add_argument("--sdl", help="SDL3: Windows mingw devel package; elsewhere an install prefix (else pkg-config)")
     ap.add_argument("--ffmpeg", help="FFmpeg: Windows LGPL shared build; elsewhere an install prefix (else pkg-config)")
+    ap.add_argument("--angle", help="macOS: folder with ANGLE's libEGL.dylib and libGLESv2.dylib (or BDR_ANGLE)")
     ap.add_argument("-j", type=int, default=os.cpu_count() or 4)
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--version", default="0.2.0")
@@ -302,6 +303,12 @@ def main() -> None:
         else:
             print("note: ANGLE not found; the fallback renderer will not be available")
     else:
+        if IS_MAC:   # ANGLE (OpenGL ES on Metal): macOS has no OpenGL ES of its own
+            angle = args.angle or os.environ.get("BDR_ANGLE")
+            if angle:
+                bundle += [os.path.join(angle, n) for n in ("libEGL.dylib", "libGLESv2.dylib")]
+            else:
+                print("note: no --angle folder; the game needs ANGLE's libEGL.dylib and libGLESv2.dylib on macOS")
         for lib in bundle:   # keep symlinks (libSDL3.so.0 -> libSDL3.so.0.x.y)
             dst = os.path.join(OUT, os.path.basename(lib))
             if os.path.lexists(dst):
