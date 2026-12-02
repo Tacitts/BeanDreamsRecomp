@@ -112,7 +112,7 @@ static int run_script(const char *script, const char *const *args, const char *l
     tool_path(python, "python" OS_SEP "bin" OS_SEP "python3", "BDR_PYTHON", "", "python3");
 #endif
     os_join(rel, sizeof rel, "translator", "tools", script, NULL);
-    os_join(suffix, sizeof suffix, "", "tools", script, NULL);
+    snprintf(suffix, sizeof suffix, OS_SEP "tools" OS_SEP "%s", script);
     tool_path(path, rel, "BDR_TRANSLATOR", suffix, rel);
     os_mkdir(os_game_dir());
     const char *argv[32];
