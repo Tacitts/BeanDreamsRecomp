@@ -5,7 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <SDL3/SDL.h>
+#include "os.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 unsigned bdr_function_count;
 const bdr_entry *bdr_function_table;
@@ -14,13 +18,11 @@ static void (*game_set_image_base)(uint64_t);
 /* The translated game lives in a DLL built on the player's PC; it exports its function table and a
  * setter for the image base used by its address computations (G() in bdr_cpu.h). */
 void rt_load_game_dll(const char *path) {
-    wchar_t w[1024];
-    MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024);
-    HMODULE h = LoadLibraryW(w);
-    if (!h) rt_fatal("cannot load the game code %s (error %lu)", path, GetLastError());
-    const unsigned *count = (const unsigned *)GetProcAddress(h, "bdr_function_count");
-    bdr_function_table = (const bdr_entry *)GetProcAddress(h, "bdr_function_table");
-    game_set_image_base = (void (*)(uint64_t))GetProcAddress(h, "bdr_set_image_base");
+    SDL_SharedObject *h = SDL_LoadObject(path);
+    if (!h) rt_fatal("cannot load the game code %s (%s)", path, SDL_GetError());
+    const unsigned *count = (const unsigned *)(void *)SDL_LoadFunction(h, "bdr_function_count");
+    bdr_function_table = (const bdr_entry *)(void *)SDL_LoadFunction(h, "bdr_function_table");
+    game_set_image_base = (void (*)(uint64_t))SDL_LoadFunction(h, "bdr_set_image_base");
     if (!count || !bdr_function_table || !game_set_image_base) rt_fatal("%s is not a Bean Dreams Recomp game build", path);
     bdr_function_count = *count;
 }
@@ -30,13 +32,13 @@ int rt_verbose;
 /* ------------------------------------------------------------------ logging */
 
 static FILE *log_file;
-static wchar_t log_path[MAX_PATH] = L"bdr_runtime.log";
+static char log_path[OS_PATH] = "bdr_runtime.log";
 int rt_interactive;   /* show fatal errors in a message box (installed game) */
 
-void rt_log_set_path(const wchar_t *path) { wcsncpy(log_path, path, MAX_PATH - 1); }
+void rt_log_set_path(const char *path) { snprintf(log_path, sizeof log_path, "%s", path); }
 
 static void log_open(void) {
-    if (!log_file) log_file = _wfopen(log_path, L"w");
+    if (!log_file) log_file = os_fopen(log_path, "w");
 }
 
 void rt_log(const char *fmt, ...) {
@@ -60,10 +62,10 @@ _Noreturn void rt_fatal(const char *fmt, ...) {
     fflush(stderr);
     if (rt_interactive) {
         char msg[4600];
-        snprintf(msg, sizeof msg, "Bean Dreams stopped because of an error:\n\n%s\n\nDetails are in game\\bdr_runtime.log.", buf);
-        MessageBoxA(NULL, msg, "Bean Dreams Recomp", MB_ICONERROR);
+        snprintf(msg, sizeof msg, "Bean Dreams stopped because of an error:\n\n%s\n\nDetails are in game" OS_SEP "bdr_runtime.log.", buf);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Bean Dreams Recomp", msg, NULL);
     }
-    ExitProcess(3);
+    _Exit(3);
 }
 
 /* ------------------------------------------------------------------ ELF loader */
@@ -121,9 +123,7 @@ static void apply_relocs(uint64_t addr, uint64_t size) {
 }
 
 void rt_load_image(const char *so_path) {
-    wchar_t wso[1024];
-    MultiByteToWideChar(CP_UTF8, 0, so_path, -1, wso, 1024);
-    FILE *f = _wfopen(wso, L"rb");
+    FILE *f = os_fopen(so_path, "rb");
     if (!f) rt_fatal("cannot open %s", so_path);
     fseek(f, 0, SEEK_END);
     so_size = (size_t)ftell(f);
@@ -146,7 +146,7 @@ void rt_load_image(const char *so_path) {
         if (type == 2) dyn = vaddr;
     }
     rt_img.size = (max + 0xFFFF) & ~0xFFFFull;
-    void *mem = VirtualAlloc(NULL, rt_img.size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    void *mem = os_alloc_pages(rt_img.size);
     if (!mem) rt_fatal("cannot allocate %llu bytes for the game image", (unsigned long long)rt_img.size);
     rt_img.base = (uint64_t)(uintptr_t)mem;
     if (game_set_image_base) game_set_image_base(rt_img.base);
@@ -232,14 +232,14 @@ static volatile long thunk_count;
 
 static void thunks_init(void) {
     if (!thunk_base) {
-        thunk_base = VirtualAlloc(NULL, MAX_THUNKS * 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        thunk_base = os_alloc_pages(MAX_THUNKS * 16);
         if (!thunk_base) rt_fatal("cannot allocate thunk region");
     }
 }
 
 uint64_t rt_thunk(bdr_fn fn, const char *name) {
     thunks_init();
-    long i = InterlockedIncrement(&thunk_count) - 1;
+    long i = __atomic_add_fetch(&thunk_count, 1, __ATOMIC_SEQ_CST) - 1;
     if (i >= MAX_THUNKS) rt_fatal("too many thunks");
     thunks[i].fn = fn;
     thunks[i].name = name;
@@ -415,6 +415,7 @@ static uint64_t guest_function_at_host(uintptr_t rip) {
     return lo ? host_fns[lo - 1].guest : ~0ull;
 }
 
+#ifdef _WIN32
 static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
@@ -431,10 +432,31 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
            (unsigned long long)c->x[0], (unsigned long long)c->x[1], (unsigned long long)c->x[2],
            (unsigned long long)c->x[19], (unsigned long long)c->x[20]);
     fflush(stderr);
-    ExitProcess(4);
+    _Exit(4);
 }
 
 void rt_install_crash_handler(void) { AddVectoredExceptionHandler(1, crash_handler); }
+#else
+#include <signal.h>
+static void crash_signal(int sig, siginfo_t *info, void *uc) {
+    (void)uc;
+    rt_log("CRASH: signal %d, fault address %p", sig, info ? info->si_addr : NULL);
+    CPU *c = &rt_thread_current()->cpu;
+    rt_log("  guest lr %s", rt_symbol_name(c->x[30]));
+    fflush(stderr);
+    _Exit(4);
+}
+
+void rt_install_crash_handler(void) {
+    struct sigaction sa = {0};
+    sa.sa_sigaction = crash_signal;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGFPE, &sa, NULL);
+}
+#endif
 
 /* ------------------------------------------------------------------ guest threads */
 
@@ -446,11 +468,11 @@ RtThread *rt_thread_current(void) {
     if (t) return t;
     t = calloc(1, sizeof *t);
     t->stack_size = 8u << 20;
-    t->stack = VirtualAlloc(NULL, t->stack_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    t->tls = VirtualAlloc(NULL, 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    t->stack = os_alloc_pages(t->stack_size);
+    t->tls = os_alloc_pages(0x1000);
     if (!t->stack || !t->tls) rt_fatal("cannot allocate guest thread state");
     t->tls[0] = (uint64_t)(uintptr_t)t->tls;              /* TLS_SLOT_SELF */
-    t->tls[1] = (uint64_t)InterlockedIncrement(&thread_ids); /* TLS_SLOT_THREAD_ID */
+    t->tls[1] = (uint64_t)__atomic_add_fetch(&thread_ids, 1, __ATOMIC_SEQ_CST); /* TLS_SLOT_THREAD_ID */
     t->tls[5] = 0x2F8DD23A5E1C3B71ull;                     /* TLS_SLOT_STACK_GUARD (read at [tp, #0x28]) */
     t->cpu.sp = ((uint64_t)(uintptr_t)t->stack + t->stack_size - 64) & ~15ull;
     t->cpu.tpidr = (uint64_t)(uintptr_t)t->tls;

@@ -1,75 +1,54 @@
-/* Updates from the project's GitHub releases.
+/* Updates from the project's GitHub releases, using the curl and tar programs that come with
+ * Windows 10/11, macOS and Linux.
  *
  * Check: GET https://api.github.com/repos/<repo>/releases/latest and compare its tag with this build's
- * version. Update: download the release's .zip asset, unpack it with Windows' tar.exe, and copy the
- * program's files over this install. game\ (the player's game, saves, backups), bdr_settings.ini,
- * screenshots\ and logs are never touched. Files in use (this exe, SDL3.dll) can't be overwritten,
- * so they are renamed to *.old first and removed on the next start. */
-#define UNICODE
-#define _UNICODE
+ * version. Update: download this platform's .zip asset, unpack it, and copy the program's files over
+ * this install. game/ (the player's game, saves, backups), bdr_settings.ini, screenshots/ and logs are
+ * never touched. Files in use (on Windows the exe and SDL3.dll) can't be overwritten, so they are
+ * renamed to *.old first and removed on the next start. */
 #include "rt.h"
+#include "os.h"
 #include "version.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
-#include <winhttp.h>
+#include <SDL3/SDL.h>
 
-#define UPDATE_REPO L"Tacitts/BeanDreamsRecomp"
+#define UPDATE_REPO "Tacitts/BeanDreamsRecomp"
+
+#if defined(_WIN32)
+#define ASSET_TAG "windows-x64"
+#elif defined(__APPLE__)
+#define ASSET_TAG "macos"
+#else
+#define ASSET_TAG "linux-x64"
+#endif
 
 static void set_err(char *err, size_t cap, const char *msg) { if (err) snprintf(err, cap, "%s", msg); }
 
-/* GET an https URL into memory (or a file when `file` is set). Follows redirects (release assets
- * redirect to GitHub's download host). Returns the HTTP status, 0 on a network error. */
-static int http_get(const wchar_t *url, char **body, size_t *len, const wchar_t *file,
-                    void (*progress)(int pct, void *ctx), void *ctx) {
-    wchar_t host[256] = L"", path[2048] = L"";
-    URL_COMPONENTS uc = {sizeof uc};
-    uc.lpszHostName = host; uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path; uc.dwUrlPathLength = 2048;
-    if (!WinHttpCrackUrl(url, 0, 0, &uc)) return 0;
-    wchar_t ua[64];
-    swprintf(ua, 64, L"BeanDreamsRecomp-updater/%hs", BDR_VER_STRING);
-    HINTERNET s = WinHttpOpen(ua, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!s) s = WinHttpOpen(ua, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!s) return 0;
-    WinHttpSetTimeouts(s, 10000, 10000, 15000, 30000);
-    HINTERNET c = WinHttpConnect(s, host, uc.nPort, 0);
-    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                         uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : NULL;
-    int status = 0;
-    if (r && WinHttpSendRequest(r, L"Accept: application/vnd.github+json\r\n", (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(r, NULL)) {
-        DWORD st = 0, sz = sizeof st, total = 0, tsz = sizeof total;
-        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &sz, WINHTTP_NO_HEADER_INDEX);
-        if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &total, &tsz, WINHTTP_NO_HEADER_INDEX))
-            total = 0;
-        status = (int)st;
-        FILE *f = file ? _wfopen(file, L"wb") : NULL;
-        size_t cap = 1 << 16, n = 0;
-        char *buf = file ? NULL : malloc(cap);
-        char chunk[1 << 16];
-        DWORD got;
-        int ok = !file || f;
-        while (ok && WinHttpReadData(r, chunk, sizeof chunk, &got) && got) {
-            if (f) ok = fwrite(chunk, 1, got, f) == got;
-            else {
-                while (n + got + 1 > cap) buf = realloc(buf, cap *= 2);
-                memcpy(buf + n, chunk, got);
-            }
-            n += got;
-            if (progress && total) progress((int)(n * 100 / total), ctx);
-        }
-        if (f) fclose(f);
-        if (!ok) status = 0;
-        if (body) { if (buf) buf[n] = 0; *body = buf; } else free(buf);
-        if (len) *len = n;
-    }
-    if (r) WinHttpCloseHandle(r);
-    if (c) WinHttpCloseHandle(c);
-    WinHttpCloseHandle(s);
-    return status;
+/* curl and tar: Windows' own copies by full path (a different tar on PATH, e.g. Git's, handles
+ * Windows paths differently); elsewhere the system ones. */
+static const char *tool(const char *name, char *buf, size_t cap) {
+#ifdef _WIN32
+    const char *root = SDL_getenv("SystemRoot");
+    snprintf(buf, cap, "%s\\System32\\%s.exe", root ? root : "C:\\Windows", name);
+#else
+    snprintf(buf, cap, "%s", name);
+#endif
+    return buf;
+}
+
+typedef struct { char *buf; size_t n, cap; } Text;
+
+static void collect(void *ctx, const char *line) {
+    Text *t = ctx;
+    size_t l = strlen(line);
+    if (t->n + l + 2 > t->cap) { t->cap = (t->n + l + 2) * 2; t->buf = realloc(t->buf, t->cap); }
+    memcpy(t->buf + t->n, line, l);
+    t->n += l;
+    t->buf[t->n++] = '\n';
+    t->buf[t->n] = 0;
 }
 
 /* Value of "key": "..." after position p in a JSON text (no escapes needed for tags and URLs). */
@@ -98,23 +77,47 @@ static void parse_version(const char *s, int v[3]) {
 int rt_update_check(RtUpdate *u) {
     memset(u, 0, sizeof *u);
     snprintf(u->current, sizeof u->current, "%s", BDR_VER_STRING);
-    wchar_t url[512], env[400];
-    if (GetEnvironmentVariableW(L"BDR_UPDATE_API", env, 400)) wcscpy(url, env);   /* testing */
-    else swprintf(url, 512, L"https://api.github.com/repos/%ls/releases/latest", UPDATE_REPO);
-    char *body = NULL;
-    int st = http_get(url, &body, NULL, NULL, NULL, NULL);
-    if (st == 404) { free(body); return u->state = RT_UPDATE_NO_RELEASES; }
-    if (st != 200 || !body) { free(body); return u->state = RT_UPDATE_ERROR; }
-    json_str(body, "tag_name", u->latest, sizeof u->latest);
-    /* the first .zip asset */
-    for (const char *p = body; (p = strstr(p, "\"browser_download_url\"")); p++) {
+    char url[512], curl[OS_PATH], ua[64];
+    const char *env = SDL_getenv("BDR_UPDATE_API");   /* testing */
+    if (env) snprintf(url, sizeof url, "%s", env);
+    else snprintf(url, sizeof url, "https://api.github.com/repos/%s/releases/latest", UPDATE_REPO);
+    snprintf(ua, sizeof ua, "BeanDreamsRecomp-updater/%s", BDR_VER_STRING);
+    /* the HTTP status goes on a last line of its own */
+    const char *argv[] = {tool("curl", curl, sizeof curl), "-sSL", "--max-time", "20", "-A", ua,
+                          "-H", "Accept: application/vnd.github+json", "-w", "\n%{http_code}", url, NULL};
+    Text t = {0};
+    int rc = os_run(argv, NULL, collect, &t, NULL);
+    int status = 0;
+    if (t.buf) {
+        size_t n = t.n;
+        while (n && t.buf[n - 1] == '\n') n--;
+        size_t ls = n;
+        while (ls && t.buf[ls - 1] != '\n') ls--;
+        status = atoi(t.buf + ls);
+    }
+    if (rc != 0 || !t.buf) { free(t.buf); return u->state = RT_UPDATE_ERROR; }
+    if (status == 404) { free(t.buf); return u->state = RT_UPDATE_NO_RELEASES; }
+    if (status != 200) { free(t.buf); return u->state = RT_UPDATE_ERROR; }
+    json_str(t.buf, "tag_name", u->latest, sizeof u->latest);
+    /* this platform's .zip asset (or, for older releases, the only zip) */
+    char fallback[1024] = "";
+    for (const char *p = t.buf; (p = strstr(p, "\"browser_download_url\"")); p++) {
         char link[1024];
-        if (json_str(p, "browser_download_url", link, sizeof link) && strstr(link, ".zip")) {
+        if (!json_str(p, "browser_download_url", link, sizeof link) || !strstr(link, ".zip")) continue;
+        if (strstr(link, ASSET_TAG)) {
             snprintf(u->zip_url, sizeof u->zip_url, "%s", link);
+            /* the asset's "size" comes earlier in the same object */
+            for (const char *q = p; q > t.buf && *q != '{'; q--)
+                if (!strncmp(q, "\"size\":", 7)) { u->zip_size = strtoll(q + 7, NULL, 10); break; }
             break;
         }
+        if (!fallback[0]) snprintf(fallback, sizeof fallback, "%s", link);
     }
-    free(body);
+#ifdef _WIN32
+    if (!u->zip_url[0] && fallback[0] && !strstr(fallback, "macos") && !strstr(fallback, "linux"))
+        snprintf(u->zip_url, sizeof u->zip_url, "%s", fallback);
+#endif
+    free(t.buf);
     int a[3], b[3];
     parse_version(u->latest, a);
     parse_version(u->current, b);
@@ -124,143 +127,143 @@ int rt_update_check(RtUpdate *u) {
 
 /* ------------------------------------------------------------ applying */
 
-static int is_kept(const wchar_t *rel) {
-    static const wchar_t *keep[] = {L"game", L"bdr_settings.ini", L"screenshots", L"logs", L"update"};
+static int is_kept(const char *rel) {
+    static const char *keep[] = {"game", "bdr_settings.ini", "screenshots", "logs", "update"};
     for (unsigned i = 0; i < sizeof keep / sizeof *keep; i++) {
-        size_t n = wcslen(keep[i]);
-        if (!_wcsnicmp(rel, keep[i], n) && (rel[n] == 0 || rel[n] == L'\\')) return 1;
+        size_t n = strlen(keep[i]);
+        if (!SDL_strncasecmp(rel, keep[i], n) && (rel[n] == 0 || rel[n] == '/' || rel[n] == '\\')) return 1;
     }
     return 0;
 }
 
-/* Copy every file under src (the unpacked release folder) to dst, recursively. */
-static int copy_tree(const wchar_t *src, const wchar_t *dst, const wchar_t *rel, int *files) {
-    wchar_t pat[MAX_PATH];
-    swprintf(pat, MAX_PATH, L"%ls\\%ls%ls*", src, rel, *rel ? L"\\" : L"");
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 1;
-    int ok = 1;
-    do {
-        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-        wchar_t r[MAX_PATH], from[MAX_PATH], to[MAX_PATH];
-        swprintf(r, MAX_PATH, L"%ls%ls%ls", rel, *rel ? L"\\" : L"", fd.cFileName);
-        if (is_kept(r)) continue;
-        swprintf(from, MAX_PATH, L"%ls\\%ls", src, r);
-        swprintf(to, MAX_PATH, L"%ls\\%ls", dst, r);
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            CreateDirectoryW(to, NULL);
-            ok &= copy_tree(src, dst, r, files);
-        } else {
-            if (GetFileAttributesW(to) != INVALID_FILE_ATTRIBUTES && !DeleteFileW(to)) {
-                wchar_t old[MAX_PATH];   /* in use (this exe, its DLLs): move it aside */
-                swprintf(old, MAX_PATH, L"%ls.old", to);
-                DeleteFileW(old);
-                MoveFileExW(to, old, MOVEFILE_REPLACE_EXISTING);
-            }
-            if (!MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) { ok = 0; rt_log("update: could not write %ls", to); }
-            else (*files)++;
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return ok;
+typedef struct { const char *src, *dst, *rel; int files, ok; } CopyTree;
+
+static int copy_cb(void *ctx, const char *name, int is_dir);
+
+/* Copy every file under src/rel (the unpacked release) to dst/rel, recursively. */
+static void copy_tree(const char *src, const char *dst, const char *rel, int *files, int *ok) {
+    char dir[OS_PATH];
+    if (*rel) os_join(dir, sizeof dir, src, rel, NULL);
+    else snprintf(dir, sizeof dir, "%s", src);
+    CopyTree c = {src, dst, rel, 0, 1};
+    os_list_dir(dir, copy_cb, &c);
+    *files += c.files;
+    *ok &= c.ok;
 }
 
-static void remove_tree(const wchar_t *dir) {
-    wchar_t pat[MAX_PATH];
-    swprintf(pat, MAX_PATH, L"%ls\\*", dir);
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-            wchar_t p[MAX_PATH];
-            swprintf(p, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p);
-            else DeleteFileW(p);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    RemoveDirectoryW(dir);
-}
-
-int rt_update_apply_zip(const wchar_t *zip, char *err, size_t cap) {
-    const wchar_t *root = rt_exe_dir();
-    wchar_t work[MAX_PATH], cmd[2048], sysdir[MAX_PATH];
-    swprintf(work, MAX_PATH, L"%ls\\update", root);
-    CreateDirectoryW(work, NULL);
-    swprintf(work, MAX_PATH, L"%ls\\update\\unpacked", root);
-    remove_tree(work);
-    CreateDirectoryW(work, NULL);
-    GetSystemDirectoryW(sysdir, MAX_PATH);
-    swprintf(cmd, 2048, L"\"%ls\\tar.exe\" -xf \"%ls\" -C \"%ls\"", sysdir, zip, work);
-    STARTUPINFOW si = {sizeof si};
-    PROCESS_INFORMATION pi;
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        set_err(err, cap, "Windows' tar.exe is missing, so the update can't be unpacked.");
+static int copy_cb(void *ctx, const char *name, int is_dir) {
+    CopyTree *c = ctx;
+    char r[OS_PATH], from[OS_PATH], to[OS_PATH];
+    if (*c->rel) os_join(r, sizeof r, c->rel, name, NULL);
+    else snprintf(r, sizeof r, "%s", name);
+    if (is_kept(r)) return 0;
+    os_join(from, sizeof from, c->src, r, NULL);
+    os_join(to, sizeof to, c->dst, r, NULL);
+    if (is_dir) {
+        os_mkdir(to);
+        copy_tree(c->src, c->dst, r, &c->files, &c->ok);
         return 0;
     }
-    DWORD code = 1;
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    if (code) { set_err(err, cap, "The downloaded update couldn't be unpacked."); return 0; }
-    /* the zip holds one folder (BeanDreamsRecomp\) with the program in it */
-    wchar_t src[MAX_PATH], exe[MAX_PATH];
-    swprintf(src, MAX_PATH, L"%ls\\BeanDreamsRecomp", work);
-    swprintf(exe, MAX_PATH, L"%ls\\BeanDreamsRecomp.exe", src);
-    if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
-        swprintf(exe, MAX_PATH, L"%ls\\BeanDreamsRecomp.exe", work);
-        if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
-            set_err(err, cap, "The downloaded update doesn't contain BeanDreamsRecomp.exe.");
-            return 0;
-        }
-        wcscpy(src, work);
+    if (os_exists(to) && !os_remove(to)) {   /* in use (this exe, its libraries): move it aside */
+        char old[OS_PATH];
+        snprintf(old, sizeof old, "%s.old", to);
+        os_remove(old);
+        os_rename(to, old);
     }
-    int files = 0;
-    int ok = copy_tree(src, root, L"", &files);
+    if (os_rename(from, to) || os_copy_file(from, to)) c->files++;
+    else { c->ok = 0; rt_log("update: could not write %s", to); }
+    return 0;
+}
+
+int rt_update_apply_zip(const char *zip, char *err, size_t cap) {
+    char upd[OS_PATH], work[OS_PATH], tar[OS_PATH];
+    os_join(upd, sizeof upd, os_exe_dir(), "update", NULL);
+    os_join(work, sizeof work, upd, "unpacked", NULL);
+    os_remove_tree(work);
+    os_mkdir(work);
+    const char *argv[] = {tool("tar", tar, sizeof tar), "-xf", zip, "-C", work, NULL};
+    int rc = os_run(argv, NULL, NULL, NULL, NULL);
+    if (rc < 0) { set_err(err, cap, "The tar program is missing, so the update can't be unpacked."); return 0; }
+    if (rc) { set_err(err, cap, "The downloaded update couldn't be unpacked."); return 0; }
+    /* the zip holds one folder (BeanDreamsRecomp/) with the program in it */
+    char src[OS_PATH], exe[OS_PATH];
+#ifdef _WIN32
+    const char *exe_name = "BeanDreamsRecomp.exe";
+#else
+    const char *exe_name = "BeanDreamsRecomp";
+#endif
+    os_join(src, sizeof src, work, "BeanDreamsRecomp", NULL);
+    os_join(exe, sizeof exe, src, exe_name, NULL);
+    if (!os_exists(exe)) {
+        os_join(exe, sizeof exe, work, exe_name, NULL);
+        if (!os_exists(exe)) { set_err(err, cap, "The downloaded update doesn't contain the program."); return 0; }
+        snprintf(src, sizeof src, "%s", work);
+    }
+    int files = 0, ok = 1;
+    copy_tree(src, os_exe_dir(), "", &files, &ok);
     rt_log("update: %d files replaced%s", files, ok ? "" : " (some failed)");
-    remove_tree(work);
+    os_remove_tree(work);
     if (!ok) set_err(err, cap, "Some files couldn't be replaced. Close other copies of the game and try again.");
     return ok;
 }
 
+/* progress while curl downloads: the file's size so far against the expected size */
+typedef struct { const char *path; int64_t total; void (*progress)(int, void *); void *ctx; volatile int done; } Watch;
+
+static int SDLCALL watch_thread(void *arg) {
+    Watch *w = arg;
+    while (!w->done) {
+        int64_t n = os_file_size(w->path);
+        if (w->total > 0 && n > 0 && w->progress) w->progress((int)(n * 100 / w->total), w->ctx);
+        SDL_Delay(200);
+    }
+    return 0;
+}
+
 int rt_update_download_and_apply(const RtUpdate *u, void (*progress)(int pct, void *ctx), void *ctx, char *err, size_t cap) {
-    wchar_t dir[MAX_PATH], zip[MAX_PATH], url[1024];
-    swprintf(dir, MAX_PATH, L"%ls\\update", rt_exe_dir());
-    CreateDirectoryW(dir, NULL);
-    swprintf(zip, MAX_PATH, L"%ls\\download.zip", dir);
-    MultiByteToWideChar(CP_UTF8, 0, u->zip_url, -1, url, 1024);
-    int st = http_get(url, NULL, NULL, zip, progress, ctx);
-    if (st != 200) {
-        set_err(err, cap, st ? "The download failed (GitHub answered with an error)." : "The download failed. Check your connection.");
-        DeleteFileW(zip);
+    char dir[OS_PATH], zip[OS_PATH], curl[OS_PATH];
+    os_join(dir, sizeof dir, os_exe_dir(), "update", NULL);
+    os_mkdir(dir);
+    os_join(zip, sizeof zip, dir, "download.zip", NULL);
+    os_remove(zip);
+    Watch w = {zip, u->zip_size, progress, ctx, 0};
+    SDL_Thread *th = SDL_CreateThread(watch_thread, "update-progress", &w);
+    const char *argv[] = {tool("curl", curl, sizeof curl), "-sSfL", "--retry", "2", "-o", zip, u->zip_url, NULL};
+    int rc = os_run(argv, NULL, NULL, NULL, NULL);
+    w.done = 1;
+    if (th) SDL_WaitThread(th, NULL);
+    if (rc != 0) {
+        set_err(err, cap, rc < 0 ? "The curl program is missing, so the update can't be downloaded."
+                                  : "The download failed. Check your connection and try again.");
+        os_remove(zip);
         return 0;
     }
+    if (progress) progress(100, ctx);
     int ok = rt_update_apply_zip(zip, err, cap);
-    DeleteFileW(zip);
-    RemoveDirectoryW(dir);
+    os_remove(zip);
+    os_remove(dir);
     return ok;
 }
 
-/* At start-up: remove files left aside by an update (they were in use then). */
+/* At start-up: remove files left aside by an update (they were in use then) and its leftovers. */
+static int old_cb(void *ctx, const char *name, int is_dir) {
+    size_t n = strlen(name);
+    if (!is_dir && n > 4 && !strcmp(name + n - 4, ".old")) {
+        char p[OS_PATH];
+        os_join(p, sizeof p, (const char *)ctx, name, NULL);
+        os_remove(p);
+    }
+    return 0;
+}
+
 void rt_update_cleanup(void) {
-    wchar_t upd_dir[MAX_PATH];
-    swprintf(upd_dir, MAX_PATH, L"%ls\\update", rt_exe_dir());
-    remove_tree(upd_dir);   /* an interrupted or finished update's leftovers */
-    const wchar_t *subdirs[] = {L"", L"\\sdk", L"\\python", L"\\toolchain\\bin"};
+    char p[OS_PATH];
+    os_join(p, sizeof p, os_exe_dir(), "update", NULL);
+    os_remove_tree(p);
+    const char *subdirs[] = {"", "sdk", "python", "toolchain"};
     for (unsigned i = 0; i < sizeof subdirs / sizeof *subdirs; i++) {
-        wchar_t pat[MAX_PATH];
-        swprintf(pat, MAX_PATH, L"%ls%ls\\*.old", rt_exe_dir(), subdirs[i]);
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW(pat, &fd);
-        if (h == INVALID_HANDLE_VALUE) continue;
-        do {
-            wchar_t p[MAX_PATH];
-            swprintf(p, MAX_PATH, L"%ls%ls\\%ls", rt_exe_dir(), subdirs[i], fd.cFileName);
-            DeleteFileW(p);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
+        if (*subdirs[i]) os_join(p, sizeof p, os_exe_dir(), subdirs[i], NULL);
+        else snprintf(p, sizeof p, "%s", os_exe_dir());
+        os_list_dir(p, old_cb, p);
     }
 }

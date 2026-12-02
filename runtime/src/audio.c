@@ -1,119 +1,16 @@
-/* Audio: decode the game's AAC (.m4a) files with Windows Media Foundation and mix them in an
- * SDL audio callback. Sounds are decoded once at loadSound. Music is streamed: a background
- * thread decodes into a buffer sized from the track's duration while the mixer is playing it. */
-#define COBJMACROS
-#define WINVER 0x0A00          /* Windows 10 */
-#define _WIN32_WINNT 0x0A00
+/* Audio: decode the game's sound files with FFmpeg (media.c) and mix them in an SDL audio callback.
+ * Sounds are decoded once at loadSound. Music is streamed: a background thread decodes into a buffer
+ * sized from the track's duration while the mixer is playing it. */
 #include "rt.h"
+#include "media.h"
 
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
-#include <mfapi.h>
-#include <mfidl.h>
-#include <mfreadwrite.h>
-#include <propvarutil.h>
-#include <shlwapi.h>
 #include <SDL3/SDL.h>
 
 #define OUT_RATE 48000
 
-/* Exported by mfplat.dll (and in MinGW's import library) but missing from MinGW's mfidl.h. */
-HRESULT WINAPI MFCreateMFByteStreamOnStream(IStream *stream, IMFByteStream **out);
-
 typedef struct { float *pcm; int64_t frames; int rate; } Clip;   /* interleaved stereo */
-
-/* ------------------------------------------------------------ Media Foundation */
-
-static volatile LONG mf_state;   /* 0 = not started, 1 = ok, 2 = failed */
-
-void rt_mf_init(void) {
-    if (mf_state) return;
-    CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) { rt_log("audio: Media Foundation is not available"); mf_state = 2; }
-    else mf_state = 1;
-}
-
-typedef struct { IStream *stream; IMFByteStream *bs; IMFSourceReader *reader; int channels, rate; int64_t duration_frames; } Reader;
-
-static void reader_close(Reader *r) {
-    if (r->reader) IMFSourceReader_Release(r->reader);
-    if (r->bs) IMFByteStream_Release(r->bs);
-    if (r->stream) IStream_Release(r->stream);
-    memset(r, 0, sizeof *r);
-}
-
-static int reader_open(Reader *r, const void *data, size_t len) {
-    memset(r, 0, sizeof *r);
-    rt_mf_init();
-    if (mf_state != 1) return 0;
-    IMFMediaType *type = NULL, *cur = NULL;
-    int ok = 0;
-    r->stream = SHCreateMemStream(data, (UINT)len);
-    if (!r->stream || FAILED(MFCreateMFByteStreamOnStream(r->stream, &r->bs))) goto done;
-    if (FAILED(MFCreateSourceReaderFromByteStream(r->bs, NULL, &r->reader))) goto done;
-    IMFSourceReader_SetStreamSelection(r->reader, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
-    IMFSourceReader_SetStreamSelection(r->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
-    MFCreateMediaType(&type);
-    IMFMediaType_SetGUID(type, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
-    IMFMediaType_SetGUID(type, &MF_MT_SUBTYPE, &MFAudioFormat_Float);
-    if (FAILED(IMFSourceReader_SetCurrentMediaType(r->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, NULL, type))) goto done;
-    IMFSourceReader_GetCurrentMediaType(r->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, &cur);
-    UINT32 ch = 0, rate = 0;
-    IMFMediaType_GetUINT32(cur, &MF_MT_AUDIO_NUM_CHANNELS, &ch);
-    IMFMediaType_GetUINT32(cur, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
-    r->channels = (int)ch;
-    r->rate = (int)rate;
-    PROPVARIANT var;
-    PropVariantInit(&var);
-    if (SUCCEEDED(IMFSourceReader_GetPresentationAttribute(r->reader, (DWORD)MF_SOURCE_READER_MEDIASOURCE, &MF_PD_DURATION, &var)))
-        r->duration_frames = (int64_t)(var.uhVal.QuadPart * (ULONGLONG)rate / 10000000ull);
-    PropVariantClear(&var);
-    ok = ch >= 1 && rate > 0;
-done:
-    if (cur) IMFMediaType_Release(cur);
-    if (type) IMFMediaType_Release(type);
-    if (!ok) reader_close(r);
-    return ok;
-}
-
-/* Decode the next chunk; calls emit(user, stereo frames, count). Returns 0 at the end. */
-static int reader_next(Reader *r, void (*emit)(void *, const float *, int64_t), void *user) {
-    for (;;) {
-        DWORD flags = 0;
-        IMFSample *sample = NULL;
-        if (FAILED(IMFSourceReader_ReadSample(r->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, NULL, &flags, NULL, &sample)))
-            return 0;
-        int got = 0;
-        if (sample) {
-            IMFMediaBuffer *buf = NULL;
-            if (SUCCEEDED(IMFSample_ConvertToContiguousBuffer(sample, &buf))) {
-                BYTE *p; DWORD n;
-                if (SUCCEEDED(IMFMediaBuffer_Lock(buf, &p, NULL, &n))) {
-                    int64_t frames = n / (sizeof(float) * (DWORD)r->channels);
-                    float tmp[2048 * 2];
-                    const float *src = (const float *)p;
-                    for (int64_t done = 0; done < frames;) {
-                        int64_t k = frames - done > 2048 ? 2048 : frames - done;
-                        for (int64_t i = 0; i < k; i++) {
-                            const float *s = src + (done + i) * r->channels;
-                            tmp[i * 2] = s[0];
-                            tmp[i * 2 + 1] = r->channels > 1 ? s[1] : s[0];
-                        }
-                        emit(user, tmp, k);
-                        done += k;
-                    }
-                    got = frames > 0;
-                    IMFMediaBuffer_Unlock(buf);
-                }
-                IMFMediaBuffer_Release(buf);
-            }
-            IMFSample_Release(sample);
-        }
-        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return 0;
-        if (got) return 1;
-    }
-}
 
 static void clip_append(void *user, const float *pcm, int64_t frames) {
     Clip *c = user;
@@ -128,13 +25,13 @@ static int load_clip(const char *path, Clip *out) {
     size_t len;
     void *data = rt_apk_read(path, &len);
     if (!data) return 0;
-    Reader r;
+    Media *r = media_open(data, len, 0);
     int ok = 0;
-    if (reader_open(&r, data, len)) {
-        out->rate = r.rate;
-        while (reader_next(&r, clip_append, out)) {}
+    if (r) {
+        out->rate = media_rate(r);
+        while (media_audio_next(r, clip_append, out)) {}
         ok = out->frames > 0;
-        reader_close(&r);
+        media_close(r);
     }
     free(data);
     if (!ok) rt_log("audio: could not decode %s", path);
@@ -148,14 +45,14 @@ typedef struct {
     float *pcm;
     int64_t cap;
     volatile int64_t decoded;      /* frames available to the mixer */
-    volatile LONG ready, done, cancel, refs;
+    SDL_AtomicInt ready, done, cancel, refs;
     int rate;
     void *data;
     size_t len;
 } Music;
 
 static void music_release(Music *m) {
-    if (InterlockedDecrement(&m->refs) == 0) { free(m->pcm); free(m->data); free(m); }
+    if (SDL_AddAtomicInt(&m->refs, -1) == 1) { free(m->pcm); free(m->data); free(m); }
 }
 
 static void music_emit(void *user, const float *pcm, int64_t frames) {
@@ -164,25 +61,27 @@ static void music_emit(void *user, const float *pcm, int64_t frames) {
     if (at + frames > m->cap) frames = m->cap - at;   /* duration estimate exceeded: drop the tail */
     if (frames <= 0) return;
     memcpy(m->pcm + at * 2, pcm, (size_t)frames * 2 * sizeof(float));
-    InterlockedExchange64((volatile LONG64 *)&m->decoded, at + frames);
+    SDL_MemoryBarrierRelease();
+    m->decoded = at + frames;
 }
 
 static int SDLCALL music_thread(void *p) {
     Music *m = p;
-    CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    Reader r;
-    if (reader_open(&r, m->data, m->len)) {
-        int64_t frames = r.duration_frames > 0 ? r.duration_frames + r.rate : (int64_t)r.rate * 600;
+    Media *r = media_open(m->data, m->len, 0);
+    if (r) {
+        int rate = media_rate(r);
+        int64_t dur = media_duration_frames(r);
+        int64_t frames = dur > 0 ? dur + rate : (int64_t)rate * 600;
         m->pcm = malloc((size_t)frames * 2 * sizeof(float));
         m->cap = m->pcm ? frames : 0;
-        m->rate = r.rate;
-        InterlockedExchange(&m->ready, 1);
-        while (!m->cancel && reader_next(&r, music_emit, m)) {}
-        reader_close(&r);
+        m->rate = rate;
+        SDL_SetAtomicInt(&m->ready, 1);
+        while (!SDL_GetAtomicInt(&m->cancel) && media_audio_next(r, music_emit, m)) {}
+        media_close(r);
     } else {
         rt_log("audio: could not decode music");
     }
-    InterlockedExchange(&m->done, 1);
+    SDL_SetAtomicInt(&m->done, 1);
     music_release(m);
     return 0;
 }
@@ -234,13 +133,14 @@ static void mix(float *out, int frames) {
         }
     }
     Music *m = music;
-    if (m && m->ready && music_playing && music_enabled) {
+    if (m && SDL_GetAtomicInt(&m->ready) && music_playing && music_enabled) {
         double step = (double)m->rate / OUT_RATE;
         for (int i = 0; i < frames; i++) {
             int64_t k = (int64_t)music_pos;
             int64_t avail = m->decoded;
+            SDL_MemoryBarrierAcquire();
             if (k >= avail) {
-                if (!m->done) break;                                 /* decoder catching up: silence */
+                if (!SDL_GetAtomicInt(&m->done)) break;                                 /* decoder catching up: silence */
                 if (music_loop && avail > 0) { music_pos = 0; k = 0; }
                 else { music_playing = 0; break; }
             }
@@ -343,16 +243,16 @@ void rt_audio_play_music(const char *path, int loop) {
     Music *m = calloc(1, sizeof *m);
     m->data = data;
     m->len = len;
-    m->refs = 2;   /* decoder thread + mixer */
+    SDL_SetAtomicInt(&m->refs, 2);   /* decoder thread + mixer */
     Music *old = NULL;
     if (mix_lock) SDL_LockMutex(mix_lock);
     old = music;
     music = m; music_pos = 0; music_playing = 1; music_loop = loop;
     if (mix_lock) SDL_UnlockMutex(mix_lock);
-    if (old) { InterlockedExchange(&old->cancel, 1); music_release(old); }
+    if (old) { SDL_SetAtomicInt(&old->cancel, 1); music_release(old); }
     SDL_Thread *t = SDL_CreateThread(music_thread, "bdr-music", m);
     if (t) SDL_DetachThread(t);
-    else { rt_log("audio: cannot start the music decoder"); InterlockedExchange(&m->done, 1); music_release(m); }
+    else { rt_log("audio: cannot start the music decoder"); SDL_SetAtomicInt(&m->done, 1); music_release(m); }
 }
 
 void rt_audio_stop_music(void) { WITH_LOCK(music_playing = 0); }

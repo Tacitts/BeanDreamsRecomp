@@ -6,7 +6,6 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
 #include <SDL3/SDL.h>
 
 typedef unsigned GLenum, GLuint, GLbitfield;
@@ -51,7 +50,8 @@ GL_FUNCS(DECL)
 static int ready;
 static GLuint prog, white_tex, font_tex;
 static GLint u_tex, u_color;
-static int font_w, font_h, cell_w, cell_h, glyph_adv[96];
+static int font_w, font_h, cell_w, cell_h;
+static float glyph_adv[96];
 #define GLYPH_PAD 6   /* empty border around each glyph cell so neighbours never bleed in */
 
 int rt_overlay_ready(void) { return ready; }
@@ -149,41 +149,26 @@ static GLuint make_texture(int w, int h, const void *rgba, int nearest) {
 static void build_font(void) {
     cell_w = 32 + 2 * GLYPH_PAD; cell_h = 40 + 2 * GLYPH_PAD;
     font_w = cell_w * 16; font_h = cell_h * 6;
-    HDC dc = CreateCompatibleDC(NULL);
-    BITMAPINFO bi = {0};
-    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-    bi.bmiHeader.biWidth = font_w; bi.bmiHeader.biHeight = -font_h;
-    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
-    uint32_t *px;
-    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
-    SelectObject(dc, bmp);
-    HFONT f = CreateFontW(-28, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
-    SelectObject(dc, f);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(255, 255, 255));
-    memset(px, 0, (size_t)font_w * font_h * 4);
+    RtFont *f = rt_font_get(RT_FONT_BOLD, 28);
+    int ascent = (int)(rt_font_ascent(f) + 0.5f);
+    uint8_t *rgba = calloc((size_t)font_w * font_h, 4);
     for (int ch = 32; ch < 128; ch++) {
-        int i = ch - 32;
-        wchar_t s[2] = {(wchar_t)ch, 0};
-        RECT cell = {(i % 16) * cell_w, (i / 16) * cell_h, (i % 16 + 1) * cell_w, (i / 16 + 1) * cell_h};
-        ExtTextOutW(dc, cell.left + GLYPH_PAD, cell.top + GLYPH_PAD, ETO_CLIPPED, &cell, s, 1, NULL);
-        SIZE sz;
-        GetTextExtentPoint32W(dc, s, 1, &sz);
-        glyph_adv[i] = sz.cx;
-    }
-    GdiFlush();
-    uint8_t *rgba = malloc((size_t)font_w * font_h * 4);
-    for (int i = 0; i < font_w * font_h; i++) {
-        uint32_t p = px[i];
-        uint8_t a = (uint8_t)((((p >> 16) & 255) + ((p >> 8) & 255) + (p & 255)) / 3);
-        rgba[i * 4] = rgba[i * 4 + 1] = rgba[i * 4 + 2] = 255;
-        rgba[i * 4 + 3] = a;
+        int i = ch - 32, w, h, xo, yo;
+        float adv;
+        const uint8_t *bits = rt_font_glyph(f, (uint32_t)ch, &w, &h, &xo, &yo, &adv);
+        glyph_adv[i] = adv;
+        int cx = (i % 16) * cell_w, cy = (i / 16) * cell_h;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {   /* glyph origin at the cell's top-left + pad, baseline at the ascent */
+                int px = cx + GLYPH_PAD + xo + x, py = cy + GLYPH_PAD + ascent + yo + y;
+                if (px < cx || px >= cx + cell_w || py < cy || py >= cy + cell_h || !bits) continue;
+                uint8_t *d = rgba + ((size_t)py * font_w + px) * 4;
+                d[0] = d[1] = d[2] = 255;
+                d[3] = bits[y * w + x];
+            }
     }
     font_tex = make_texture(font_w, font_h, rgba, 0);
     free(rgba);
-    DeleteObject(f);
-    DeleteObject(bmp);
-    DeleteDC(dc);
 }
 
 void rt_overlay_init(void *(*load)(const char *)) {

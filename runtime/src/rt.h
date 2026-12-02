@@ -112,7 +112,11 @@ typedef struct {
     int timer, backups, toasts;
     char discord_id[32];
 } RtSettings;
-void rt_settings_path(const wchar_t *ini);
+void rt_settings_path(const char *ini);
+void rt_settings_get_string(const char *sec, const char *key, const char *def, char *out, size_t cap);
+int rt_settings_get_int(const char *sec, const char *key, int def);
+void rt_settings_set_string(const char *sec, const char *key, const char *value);   /* NULL removes */
+void rt_settings_set_int(const char *sec, const char *key, int v);
 RtSettings rt_settings_load(void);
 void rt_settings_save(const RtSettings *s);
 void rt_settings_save_window(int x, int y);
@@ -120,28 +124,30 @@ void rt_settings_save_timer(int on);
 const char *rt_settings_renderer(void);
 
 /* launcher / installed layout (launcher.c) */
-void rt_paths_init(void);
-const wchar_t *rt_exe_dir(void);
-const wchar_t *rt_game_dir(void);
+/* paths are UTF-8 (os.h); rt_exe_dir()/rt_game_dir() are os_exe_dir()/os_game_dir() */
+#define rt_exe_dir os_exe_dir
+#define rt_game_dir os_game_dir
+const char *os_exe_dir(void);
+const char *os_game_dir(void);
 int rt_game_installed(void);
 int rt_game_needs_rebuild(void);        /* installed with an older translator */
 int rt_launcher_run(void);          /* 1 = Play pressed */
-int rt_install_cli(const wchar_t *apk);  /* installer without the window; returns exit code */
-void rt_log_set_path(const wchar_t *path);
+int rt_install_cli(const char *apk);  /* installer without the window; returns exit code */
+void rt_log_set_path(const char *path);
 #define BDR_TRANSLATOR_VERSION 4         /* must match tools/install_game.py */
 
 /* images (image.c): 32-bit BGRA, straight alpha, rows top-down */
 typedef struct { int w, h; uint8_t *px; } RtImage32;
 RtImage32 *rt_image_new(int w, int h);
 void rt_image_free(RtImage32 *img);
-RtImage32 *rt_image_load(const wchar_t *path);
+RtImage32 *rt_image_load(const char *path);
 RtImage32 *rt_image_load_mem(const void *data, size_t len);
-int rt_image_save_png(const wchar_t *path, int w, int h, const uint8_t *bgra);
+int rt_image_save_png(const char *path, int w, int h, const uint8_t *bgra);
 RtImage32 *rt_image_resample(const RtImage32 *src, float sx, float sy, float sw, float sh, int w, int h);
-void *rt_image_icon(const RtImage32 *img, int size);   /* HICON */
-int rt_game_icon_extract(void);          /* game\icon.png + icon.ico from the installed APK */
+struct SDL_Surface *rt_image_surface(const RtImage32 *img);   /* a copy as an SDL surface */
+int rt_game_icon_extract(void);          /* game/icon.png from the installed APK */
 RtImage32 *rt_game_icon(void);
-int rt_make_shortcut(const wchar_t *folder);   /* NULL = desktop; "Bean Dreams.lnk" with the game's icon */
+int rt_make_shortcut(const char *folder);   /* NULL = desktop; "Bean Dreams.lnk" with the game's icon */
 const char *rt_features_level_name(void);      /* "category - name" of the current level */
 int rt_features_map_zoomed_out(void);           /* on the world map, zoomed out to the overview */
 typedef struct { const char *id, *title, *description; } RtAchievement;
@@ -152,16 +158,28 @@ void rt_overlay_bind_fb(unsigned fb);
 
 /* updates from GitHub releases (update.c) */
 enum { RT_UPDATE_UNKNOWN, RT_UPDATE_ERROR, RT_UPDATE_NO_RELEASES, RT_UPDATE_CURRENT, RT_UPDATE_AVAILABLE };
-typedef struct { int state; char current[32], latest[64], zip_url[1024]; } RtUpdate;
+typedef struct { int state; char current[32], latest[64], zip_url[1024]; int64_t zip_size; } RtUpdate;
 int rt_update_check(RtUpdate *u);                               /* returns u->state */
 int rt_update_download_and_apply(const RtUpdate *u, void (*progress)(int pct, void *ctx), void *ctx, char *err, size_t cap);
-int rt_update_apply_zip(const wchar_t *zip, char *err, size_t cap);
+int rt_update_apply_zip(const char *zip, char *err, size_t cap);
 void rt_update_cleanup(void);                                   /* remove *.old left by an update */
+
+/* text (text.c): the embedded Inter font via stb_truetype; strings are UTF-8 */
+typedef struct RtFont RtFont;
+enum { RT_FONT_REGULAR, RT_FONT_SEMIBOLD, RT_FONT_BOLD };
+RtFont *rt_font_get(int weight, float px);     /* px = em size, like a point size in pixels */
+float rt_font_ascent(const RtFont *f);
+float rt_font_line_height(const RtFont *f);
+float rt_font_text_width(RtFont *f, const char *s, int len);   /* len -1: to the end */
+void rt_font_draw(RtFont *f, const char *s, int len, uint32_t *buf, int bw, int bh, float x, float baseline,
+                  uint32_t rgb, float alpha, int cx0, int cy0, int cx1, int cy1);
+const uint8_t *rt_font_glyph(RtFont *f, uint32_t cp, int *w, int *h, int *xoff, int *yoff, float *advance);
+uint32_t rt_utf8_next(const char **s);
 
 /* saves (saves.c) */
 void rt_saves_backup(int keep);          /* copy game\save to game\save-backups\<time> */
-int rt_saves_list(wchar_t names[][64], int max);
-int rt_saves_restore(const wchar_t *name);
+int rt_saves_list(char names[][64], int max);
+int rt_saves_restore(const char *name);
 
 /* extras (features.c) */
 void rt_features_init(const RtSettings *s, int win_w, int win_h);

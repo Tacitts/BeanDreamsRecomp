@@ -15,9 +15,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "os.h"
+#include <SDL3/SDL.h>
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
-#include <SDL3/SDL.h>
+#endif
 
 typedef void *(*rt_gl_loader)(const char *name);
 int rt_gl_load(rt_gl_loader load);
@@ -32,8 +35,24 @@ static uint64_t entry(const char *name) {
     return a;
 }
 
+/* absolute form of a path (relative to the current folder) */
+static int full_path(const char *in, char *out, size_t cap) {
+#ifdef _WIN32
+    wchar_t wi[OS_PATH], wo[OS_PATH];
+    MultiByteToWideChar(CP_UTF8, 0, in, -1, wi, OS_PATH);
+    if (!GetFullPathNameW(wi, OS_PATH, wo, NULL)) return 0;
+    return WideCharToMultiByte(CP_UTF8, 0, wo, -1, out, (int)cap, NULL, NULL) > 0;
+#else
+    if (in[0] == '/') { snprintf(out, cap, "%s", in); return 1; }
+    char *cwd = SDL_GetCurrentDirectory();
+    if (!cwd) return 0;
+    snprintf(out, cap, "%s%s", cwd, in);   /* SDL's current directory ends with a separator */
+    SDL_free(cwd);
+    return 1;
+#endif
+}
+
 static void to_slashes(char *s) { for (; *s; s++) if (*s == '\\') *s = '/'; }
-static void utf8(const wchar_t *w, char *out, int cap) { WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL); }
 
 static uint64_t env, resp;
 static const uint64_t clazz = 0;  /* static native methods receive the class; the game ignores it */
@@ -328,44 +347,35 @@ static void hide_cursor_for_play(void) { if (S.hide_cursor) SDL_HideCursor(); }
 
 /* The launcher's banner is the game's own title screen, rendered from the player's installed copy
  * in a hidden window. The game runs on a copy of the save so the real one is never touched. */
-static void copy_save_for_grab(const wchar_t *from, const wchar_t *to) {
-    wchar_t pat[MAX_PATH], a[MAX_PATH], b[MAX_PATH];
-    CreateDirectoryW(to, NULL);
-    WIN32_FIND_DATAW fd;
+static int grab_has_file(void *ctx, const char *name, int is_dir) { if (!is_dir) *(int *)ctx = 1; return *(int *)ctx; }
+
+typedef struct { const char *from, *to; int copy; } GrabCopy;
+
+static int grab_copy_one(void *ctx, const char *name, int is_dir) {
+    GrabCopy *c = ctx;
+    if (is_dir) return 0;
+    char a[OS_PATH], b[OS_PATH];
+    os_join(b, sizeof b, c->to, name, NULL);
+    if (c->copy) os_copy_file(os_join(a, sizeof a, c->from, name, NULL), b);
+    else os_remove(b);
+    return 0;
+}
+
+static void copy_save_for_grab(const char *from, const char *to) {
+    os_mkdir(to);
     /* no save yet (never played): keep the grab's own copy, so a retry starts past the intro */
     int any = 0;
-    swprintf(pat, MAX_PATH, L"%ls\\*", from);
-    HANDLE h = FindFirstFileW(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do any |= !(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY); while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
+    os_list_dir(from, grab_has_file, &any);
     if (!any) return;
-    swprintf(pat, MAX_PATH, L"%ls\\*", to);
-    h = FindFirstFileW(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {   /* start from an empty copy */
-        do {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            swprintf(b, MAX_PATH, L"%ls\\%ls", to, fd.cFileName);
-            DeleteFileW(b);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    swprintf(pat, MAX_PATH, L"%ls\\*", from);
-    h = FindFirstFileW(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        swprintf(a, MAX_PATH, L"%ls\\%ls", from, fd.cFileName);
-        swprintf(b, MAX_PATH, L"%ls\\%ls", to, fd.cFileName);
-        CopyFileW(a, b, FALSE);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+    GrabCopy c = {from, to, 0};
+    os_list_dir(to, grab_copy_one, &c);     /* start from an empty copy */
+    c.copy = 1;
+    os_list_dir(from, grab_copy_one, &c);
 }
 
 /* Saves the frame if it shows something (assets stream in on other threads in real time, so the first
  * frames of the title screen can still be black). Returns 1 when saved. */
-static int save_title_art(const wchar_t *path) {
+static int save_title_art(const char *path) {
     uint8_t *px = malloc((size_t)game_w * game_h * 4), *bgra = malloc((size_t)game_w * game_h * 4);
     rt_overlay_read_fb(target_fb, game_w, game_h, px);
     uint64_t sum = 0;
@@ -396,15 +406,8 @@ static void set_window_icon(SDL_Window *w) {
 
 static int run_launcher(void) {
     if (!rt_launcher_run()) return 0;
-    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 16];
-    GetModuleFileNameW(NULL, exe, MAX_PATH);
-    swprintf(cmd, MAX_PATH + 16, L"\"%ls\" --play", exe);
-    STARTUPINFOW si = {sizeof si};
-    PROCESS_INFORMATION pi;
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 1;
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return 0;
+    const char *argv[] = {os_exe_path(), "--play", NULL};
+    return os_spawn(argv, os_exe_dir()) ? 0 : 1;
 }
 
 int main(int argc, char **argv) {
@@ -412,37 +415,21 @@ int main(int argc, char **argv) {
     struct { int frame; float x, y; int dur; } taps[32];
     int n_taps = 0, play = 0, vsync_set = 0, size_set = 0, scale_set = 0, frames = -1, headless = 0;
     int test_shot_frame = -1, test_menu_frame = -1, n_pads = 0, step_hz = 60, grab = 0, grab_title_frame = -1, grab_rc = 1;
-    wchar_t grab_out[MAX_PATH] = L"";
+    char grab_out[OS_PATH] = "";
     const char *test_save = NULL;
     int max_rate = 0;
     struct { int frame, dur, axis, value; SDL_GamepadButton button; } pads[32];
     SDL_Joystick *virtual_pad = NULL;
-    static char so_buf[1024], apk_buf[1024], save_buf[1024], dll_buf[1024];
+    static char so_buf[OS_PATH], apk_buf[OS_PATH], save_buf[OS_PATH], dll_buf[OS_PATH];
 
-    rt_paths_init();
+    os_paths_init();
     if (argc == 1) return run_launcher();
 
+#ifdef _WIN32
     /* argv arrives in the ANSI code page; rebuild it as UTF-8 so any path works */
     int wargc;
     wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
     if (wargv) {
-        if (wargc == 3 && !wcscmp(wargv[1], L"--apply-update")) {   /* test: install a release zip over this copy */
-            char err[256] = "";
-            int ok = rt_update_apply_zip(wargv[2], err, sizeof err);
-            puts(ok ? "update applied" : err);
-            LocalFree(wargv);
-            return ok ? 0 : 1;
-        }
-        if (wargc == 3 && !wcscmp(wargv[1], L"--make-shortcut")) {   /* test: the launcher's shortcut, in DIR */
-            int ok = rt_make_shortcut(wargv[2]);
-            LocalFree(wargv);
-            return ok ? 0 : 1;
-        }
-        if (wargc == 3 && !wcscmp(wargv[1], L"--install")) {
-            int rc = rt_install_cli(wargv[2]);
-            LocalFree(wargv);
-            return rc;
-        }
         argc = wargc;
         argv = calloc((size_t)argc + 1, sizeof *argv);
         for (int i = 0; i < argc; i++) {
@@ -452,6 +439,15 @@ int main(int argc, char **argv) {
         }
         LocalFree(wargv);
     }
+#endif
+    if (argc == 3 && !strcmp(argv[1], "--apply-update")) {   /* test: install a release zip over this copy */
+        char err[256] = "";
+        int ok = rt_update_apply_zip(argv[2], err, sizeof err);
+        puts(ok ? "update applied" : err);
+        return ok ? 0 : 1;
+    }
+    if (argc == 3 && !strcmp(argv[1], "--make-shortcut")) return rt_make_shortcut(argv[2]) ? 0 : 1;   /* test: in DIR */
+    if (argc == 3 && !strcmp(argv[1], "--install")) return rt_install_cli(argv[2]);
 
     S = rt_settings_load();
     int w = S.width, h = S.height, vsync = S.vsync, fullscreen = S.fullscreen;
@@ -511,34 +507,40 @@ int main(int argc, char **argv) {
 
     if (play) {
         /* installed game: everything lives in game\ next to the executable */
-        const wchar_t *g = rt_game_dir();
-        wchar_t p[MAX_PATH];
+        const char *g = os_game_dir();
+        char p[OS_PATH];
         if (!rt_game_installed()) {
-            MessageBoxW(NULL, L"Bean Dreams is not installed yet. Start the launcher and choose your APK.",
-                        L"Bean Dreams Recomp", MB_ICONINFORMATION);
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Bean Dreams Recomp",
+                                     "Bean Dreams is not installed yet. Start the launcher and choose your APK.", NULL);
             return 1;
         }
         if (rt_game_needs_rebuild()) {
-            MessageBoxW(NULL, L"This version of Bean Dreams Recomp needs to rebuild the game. Start the launcher and "
-                              L"click Rebuild.", L"Bean Dreams Recomp", MB_ICONINFORMATION);
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Bean Dreams Recomp",
+                                     "This version of Bean Dreams Recomp needs to rebuild the game. Start the launcher "
+                                     "and click Rebuild.", NULL);
             return 1;
         }
-        swprintf(p, MAX_PATH, L"%ls\\libKumoGame.so", g); utf8(p, so_buf, 1024); so = so_buf;
-        swprintf(p, MAX_PATH, L"%ls\\bean-dreams.apk", g);
-        utf8(p, apk_buf, 1024); apk_in = apk_buf;
-        swprintf(p, MAX_PATH, L"%ls\\bdr_game.dll", g); utf8(p, dll_buf, 1024); dll = dll_buf;
-        swprintf(p, MAX_PATH, L"%ls\\save", g); utf8(p, save_buf, 1024); save_in = save_buf;
+        so = os_join(so_buf, sizeof so_buf, g, "libKumoGame.so", NULL);
+        apk_in = os_join(apk_buf, sizeof apk_buf, g, "bean-dreams.apk", NULL);
+#if defined(_WIN32)
+        dll = os_join(dll_buf, sizeof dll_buf, g, "bdr_game.dll", NULL);
+#elif defined(__APPLE__)
+        dll = os_join(dll_buf, sizeof dll_buf, g, "bdr_game.dylib", NULL);
+#else
+        dll = os_join(dll_buf, sizeof dll_buf, g, "bdr_game.so", NULL);
+#endif
+        save_in = os_join(save_buf, sizeof save_buf, g, "save", NULL);
         if (test_save) save_in = test_save;   /* tests: a separate save folder, never the player's */
-        swprintf(p, MAX_PATH, L"%ls\\bdr_runtime.log", g); rt_log_set_path(p);
+        rt_log_set_path(os_join(p, sizeof p, g, "bdr_runtime.log", NULL));
         if (grab) {
-            wchar_t from[MAX_PATH];
-            swprintf(from, MAX_PATH, L"%ls\\save", g);
-            swprintf(p, MAX_PATH, L"%ls\\cache", g); CreateDirectoryW(p, NULL);
-            swprintf(p, MAX_PATH, L"%ls\\cache\\title-save", g);
+            char from[OS_PATH];
+            os_join(from, sizeof from, g, "save", NULL);
+            os_join(p, sizeof p, g, "cache", "title-save", NULL);
             copy_save_for_grab(from, p);
-            utf8(p, save_buf, 1024); save_in = save_buf;
-            swprintf(p, MAX_PATH, L"%ls\\cache\\title.log", g); rt_log_set_path(p);
-            swprintf(grab_out, MAX_PATH, L"%ls\\cache\\launcher_title.png", g);
+            snprintf(save_buf, sizeof save_buf, "%s", p);
+            save_in = save_buf;
+            rt_log_set_path(os_join(p, sizeof p, g, "cache", "title.log", NULL));
+            os_join(grab_out, sizeof grab_out, g, "cache", "launcher_title.png", NULL);
             force_target = 1;
         }
         rt_interactive = !scripted;
@@ -550,14 +552,8 @@ int main(int argc, char **argv) {
     }
     if (headless && frames < 0) frames = 600;
     char apk[1024], save[1024];
-    {
-        wchar_t wi[1024], wo[1024];
-        MultiByteToWideChar(CP_UTF8, 0, apk_in, -1, wi, 1024);
-        GetFullPathNameW(wi, 1024, wo, NULL); utf8(wo, apk, sizeof apk);
-        MultiByteToWideChar(CP_UTF8, 0, save_in, -1, wi, 1024);
-        CreateDirectoryW(wi, NULL);
-        GetFullPathNameW(wi, 1024, wo, NULL); utf8(wo, save, sizeof save);
-    }
+    os_mkdir(save_in);
+    if (!full_path(apk_in, apk, sizeof apk) || !full_path(save_in, save, sizeof save)) rt_fatal("bad path");
     to_slashes(apk);
     to_slashes(save);
     strcat(save, "/");

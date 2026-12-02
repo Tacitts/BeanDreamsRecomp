@@ -8,7 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 /* ------------------------------------------------------------ memory
  * Every block carries a 16-byte header {raw pointer, size} just below the returned pointer, so

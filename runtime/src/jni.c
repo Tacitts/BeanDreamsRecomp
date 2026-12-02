@@ -6,7 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include <SDL3/SDL.h>
+
 
 typedef enum { J_CLASS, J_STRING, J_OBJECT, J_ARRAY, J_BUFFER } JKind;
 
@@ -39,7 +40,7 @@ static JObj *new_obj(JKind k, const char *cls) {
 
 uint64_t rt_jni_new_string(const char *utf8) {
     JObj *o = new_obj(J_STRING, "java/lang/String");
-    o->str = _strdup(utf8 ? utf8 : "");
+    o->str = SDL_strdup(utf8 ? utf8 : "");
     return H(o);
 }
 
@@ -47,16 +48,16 @@ uint64_t rt_jni_new_string(const char *utf8) {
 
 static struct { char *name; JObj *obj; } classes[256];
 static int n_classes;
-static CRITICAL_SECTION jni_lock;
+static SDL_Mutex *jni_lock;
 
 static JObj *find_class(const char *name) {
-    EnterCriticalSection(&jni_lock);
+    SDL_LockMutex(jni_lock);
     for (int i = 0; i < n_classes; i++)
-        if (!strcmp(classes[i].name, name)) { LeaveCriticalSection(&jni_lock); return classes[i].obj; }
+        if (!strcmp(classes[i].name, name)) { SDL_UnlockMutex(jni_lock); return classes[i].obj; }
     JObj *o = new_obj(J_CLASS, NULL);
-    o->cls = classes[n_classes].name = _strdup(name);
+    o->cls = classes[n_classes].name = SDL_strdup(name);
     classes[n_classes++].obj = o;
-    LeaveCriticalSection(&jni_lock);
+    SDL_UnlockMutex(jni_lock);
     rt_log("JNI FindClass %s", name);
     return o;
 }
@@ -266,8 +267,8 @@ static void jni_dispatch(CPU *c, int i) {
         JMethod *m = calloc(1, sizeof *m);
         JObj *cl = O(c->x[1]);
         m->cls = cl && cl->cls ? cl->cls : "?";
-        m->name = _strdup(PTR(c->x[2]));
-        m->sig = _strdup(PTR(c->x[3]));
+        m->name = SDL_strdup(PTR(c->x[2]));
+        m->sig = SDL_strdup(PTR(c->x[3]));
         m->is_static = i == 113;
         RET(m);
         return;
@@ -275,8 +276,8 @@ static void jni_dispatch(CPU *c, int i) {
     case 94: case 144: {                                              /* GetFieldID / GetStaticFieldID */
         rt_log("JNI %s %s.%s %s", jni_names[i], O(c->x[1])->cls, (const char *)PTR(c->x[2]), (const char *)PTR(c->x[3]));
         JMethod *m = calloc(1, sizeof *m);
-        m->name = _strdup(PTR(c->x[2]));
-        m->sig = _strdup(PTR(c->x[3]));
+        m->name = SDL_strdup(PTR(c->x[2]));
+        m->sig = SDL_strdup(PTR(c->x[3]));
         RET(m);
         return;
     }
@@ -355,7 +356,7 @@ static void vm_attach(CPU *c) {            /* AttachCurrentThread(vm, JNIEnv **e
 static void vm_detach(CPU *c) { RET(0); }
 
 void rt_jni_init(void) {
-    InitializeCriticalSection(&jni_lock);
+    jni_lock = SDL_CreateMutex();
     init_names();
     for (int i = 0; i < 233; i++) jni_table[i] = rt_thunk(jni_fns[i], jni_names[i]);
     jni_env_obj[0] = (uint64_t)(uintptr_t)jni_table;

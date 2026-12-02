@@ -1,133 +1,114 @@
-/* Save backups: game\save is copied to game\save-backups\YYYY-MM-DD HH.MM.SS when the game starts
+/* Save backups: game/save is copied to game/save-backups/YYYY-MM-DD HH.MM.SS when the game starts
  * (if it changed since the newest backup); the newest `keep` backups are kept. */
-#define UNICODE
-#define _UNICODE
 #include "rt.h"
+#include "os.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
 
-static void dir_path(wchar_t *out, const wchar_t *sub) { swprintf(out, MAX_PATH, L"%ls\\%ls", rt_game_dir(), sub); }
+typedef struct { const char *from, *to; int n; } CopyCtx;
 
-static int copy_dir(const wchar_t *from, const wchar_t *to) {
-    wchar_t pat[MAX_PATH];
-    swprintf(pat, MAX_PATH, L"%ls\\*", from);
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    CreateDirectoryW(to, NULL);
-    int n = 0;
-    do {
-        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN)) continue;   /* skip .signature */
-        wchar_t a[MAX_PATH], b[MAX_PATH];
-        swprintf(a, MAX_PATH, L"%ls\\%ls", from, fd.cFileName);
-        swprintf(b, MAX_PATH, L"%ls\\%ls", to, fd.cFileName);
-        if (CopyFileW(a, b, FALSE)) n++;
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return n;
+static int copy_cb(void *ctx, const char *name, int is_dir) {
+    CopyCtx *c = ctx;
+    if (is_dir || name[0] == '.') return 0;   /* skip .signature */
+    char a[OS_PATH], b[OS_PATH];
+    os_join(a, sizeof a, c->from, name, NULL);
+    os_join(b, sizeof b, c->to, name, NULL);
+    if (os_copy_file(a, b)) c->n++;
+    return 0;
 }
 
-static void delete_dir(const wchar_t *dir) {
-    wchar_t pat[MAX_PATH];
-    swprintf(pat, MAX_PATH, L"%ls\\*", dir);
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            wchar_t f[MAX_PATH];
-            swprintf(f, MAX_PATH, L"%ls\\%ls", dir, fd.cFileName);
-            DeleteFileW(f);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    RemoveDirectoryW(dir);
+static int copy_dir(const char *from, const char *to) {
+    if (!os_is_dir(from)) return 0;
+    os_mkdir(to);
+    CopyCtx c = {from, to, 0};
+    os_list_dir(from, copy_cb, &c);
+    return c.n;
+}
+
+typedef struct { const char *dir; uint64_t sig; } SigCtx;
+
+static int sig_cb(void *ctx, const char *name, int is_dir) {
+    SigCtx *c = ctx;
+    if (is_dir) return 0;
+    char p[OS_PATH];
+    os_join(p, sizeof p, c->dir, name, NULL);
+    uint64_t v = (uint64_t)os_file_size(p) ^ (uint64_t)os_file_mtime(p);
+    c->sig = (c->sig ^ v) * 1099511628211ull;
+    return 0;
 }
 
 /* Combined size + last write time of the files in a folder: a cheap "did it change" check. */
-static uint64_t dir_signature(const wchar_t *dir) {
-    wchar_t pat[MAX_PATH];
-    swprintf(pat, MAX_PATH, L"%ls\\*", dir);
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    uint64_t sig = 1469598103934665603ull;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        uint64_t v = ((uint64_t)fd.nFileSizeHigh << 32 | fd.nFileSizeLow) ^ ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32 | fd.ftLastWriteTime.dwLowDateTime);
-        sig = (sig ^ v) * 1099511628211ull;
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    return sig;
+static uint64_t dir_signature(const char *dir) {
+    if (!os_is_dir(dir)) return 0;
+    SigCtx c = {dir, 1469598103934665603ull};
+    os_list_dir(dir, sig_cb, &c);
+    return c.sig == 1469598103934665603ull ? 0 : c.sig;
 }
 
-static int cmp_desc(const void *a, const void *b) { return -wcscmp((const wchar_t *)a, (const wchar_t *)b); }
+typedef struct { char (*names)[64]; int n, max; } ListCtx;
 
-int rt_saves_list(wchar_t names[][64], int max) {
-    wchar_t root[MAX_PATH], pat[MAX_PATH];
-    dir_path(root, L"save-backups");
-    swprintf(pat, MAX_PATH, L"%ls\\*", root);
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pat, &fd);
-    int n = 0;
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
-            if (n < max) wcsncpy(names[n++], fd.cFileName, 63);
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    qsort(names, (size_t)n, sizeof names[0], cmp_desc);
-    return n;
+static int list_cb(void *ctx, const char *name, int is_dir) {
+    ListCtx *c = ctx;
+    if (is_dir && name[0] != '.' && c->n < c->max) snprintf(c->names[c->n++], 64, "%s", name);
+    return 0;
+}
+
+static int cmp_desc(const void *a, const void *b) { return -strcmp((const char *)a, (const char *)b); }
+
+int rt_saves_list(char names[][64], int max) {
+    char root[OS_PATH];
+    os_join(root, sizeof root, os_game_dir(), "save-backups", NULL);
+    ListCtx c = {names, 0, max};
+    os_list_dir(root, list_cb, &c);
+    qsort(names, (size_t)c.n, sizeof names[0], cmp_desc);
+    return c.n;
 }
 
 void rt_saves_backup(int keep) {
-    wchar_t save[MAX_PATH], root[MAX_PATH], dst[MAX_PATH];
-    dir_path(save, L"save");
-    dir_path(root, L"save-backups");
+    char save[OS_PATH], root[OS_PATH], dst[OS_PATH], stamp[64];
+    os_join(save, sizeof save, os_game_dir(), "save", NULL);
+    os_join(root, sizeof root, os_game_dir(), "save-backups", NULL);
     uint64_t sig = dir_signature(save);
     if (!sig) return;   /* nothing saved yet */
-    CreateDirectoryW(root, NULL);
-    static wchar_t names[256][64];
+    os_mkdir(root);
+    static char names[256][64];
     int n = rt_saves_list(names, 256);
     if (n && keep) {   /* skip when unchanged since the newest backup (keep = 0: forced) */
-        wchar_t newest[MAX_PATH];
-        swprintf(newest, MAX_PATH, L"%ls\\%ls\\.signature", root, names[0]);
-        FILE *f = _wfopen(newest, L"rb");
+        char newest[OS_PATH];
+        os_join(newest, sizeof newest, root, names[0], ".signature", NULL);
+        FILE *f = os_fopen(newest, "rb");
         uint64_t old = 0;
-        if (f) { fread(&old, sizeof old, 1, f); fclose(f); }
+        if (f) { if (fread(&old, sizeof old, 1, f) != 1) old = 0; fclose(f); }
         if (old == sig) return;
     }
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    swprintf(dst, MAX_PATH, L"%ls\\%04d-%02d-%02d %02d.%02d.%02d", root, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    int y, mo, d, h, mi, s;
+    os_local_time(&y, &mo, &d, &h, &mi, &s, NULL);
+    snprintf(stamp, sizeof stamp, "%04d-%02d-%02d %02d.%02d.%02d", y, mo, d, h, mi, s);
+    os_join(dst, sizeof dst, root, stamp, NULL);
     if (copy_dir(save, dst)) {
-        wchar_t sigf[MAX_PATH];
-        swprintf(sigf, MAX_PATH, L"%ls\\.signature", dst);
-        FILE *f = _wfopen(sigf, L"wb");
-        if (f) { fwrite(&sig, sizeof sig, 1, f); fclose(f); }
-        SetFileAttributesW(sigf, FILE_ATTRIBUTE_HIDDEN);
-        rt_log("saves: backed up to %ls", dst);
+        char sigf[OS_PATH];
+        os_join(sigf, sizeof sigf, dst, ".signature", NULL);
+        os_write_file(sigf, &sig, sizeof sig);
+        rt_log("saves: backed up to %s", dst);
     }
     if (keep > 0) {
         n = rt_saves_list(names, 256);
         for (int i = keep; i < n; i++) {
-            wchar_t old[MAX_PATH];
-            swprintf(old, MAX_PATH, L"%ls\\%ls", root, names[i]);
-            delete_dir(old);
+            char old[OS_PATH];
+            os_join(old, sizeof old, root, names[i], NULL);
+            os_remove_tree(old);
         }
     }
 }
 
-int rt_saves_restore(const wchar_t *name) {
-    wchar_t save[MAX_PATH], src[MAX_PATH];
-    dir_path(save, L"save");
-    swprintf(src, MAX_PATH, L"%ls\\save-backups\\%ls", rt_game_dir(), name);
-    if (GetFileAttributesW(src) == INVALID_FILE_ATTRIBUTES) return 0;
+int rt_saves_restore(const char *name) {
+    char save[OS_PATH], src[OS_PATH];
+    os_join(save, sizeof save, os_game_dir(), "save", NULL);
+    os_join(src, sizeof src, os_game_dir(), "save-backups", name, NULL);
+    if (!os_is_dir(src)) return 0;
     rt_saves_backup(0);
-    delete_dir(save);
+    os_remove_tree(save);
     return copy_dir(src, save) > 0;
 }

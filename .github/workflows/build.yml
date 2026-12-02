@@ -1,0 +1,117 @@
+# Builds the launcher on every push and pull request; a tag like v0.3.0 also publishes a release
+# with the Windows zip. No game files are involved: players install the game from their own APK.
+#
+# Optional repository secret GAME_ICON_ICO_BASE64: the game's icon as a base64 .ico, for the exe's
+# icon (make it locally with tools/build_runtime.py --icon-apk, from build/rt_gen/game_icon.ico).
+# Without it the exe keeps the project's bean icon.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  LLVM_MINGW: llvm-mingw-20261117-ucrt-x86_64
+  LLVM_MINGW_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-x86_64.zip
+  SDL_VERSION: 3.4.20
+  FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip
+  PYTHON_EMBED: 3.12.10
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: ANGLE (MSYS2)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-angleproject
+          location: D:\
+
+      - name: Cache tools
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\tools
+          key: tools-${{ env.LLVM_MINGW }}-${{ env.SDL_VERSION }}-ffmpeg81-${{ env.PYTHON_EMBED }}
+
+      - name: Download tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          $t = "${{ runner.temp }}\tools"
+          New-Item -ItemType Directory -Force $t | Out-Null
+          function Get-Zip($url, $dest) {
+            $zip = Join-Path $env:RUNNER_TEMP ([IO.Path]::GetFileName($url))
+            Invoke-WebRequest $url -OutFile $zip
+            Expand-Archive $zip -DestinationPath $dest -Force
+            Remove-Item $zip
+          }
+          Get-Zip $env:LLVM_MINGW_URL $t
+          Get-Zip "https://github.com/libsdl-org/SDL/releases/download/release-$env:SDL_VERSION/SDL3-devel-$env:SDL_VERSION-mingw.zip" $t
+          Get-Zip $env:FFMPEG_URL "$t\ffmpeg-8.1-lgpl"
+          Get-Zip "https://www.python.org/ftp/python/$env:PYTHON_EMBED/python-$env:PYTHON_EMBED-embed-amd64.zip" "$t\python-embed-$env:PYTHON_EMBED"
+
+      - name: Lay out tools where the build scripts look
+        run: |
+          $p = "$env:LOCALAPPDATA\Programs"
+          New-Item -ItemType Directory -Force $p | Out-Null
+          Copy-Item "${{ runner.temp }}\tools\*" $p -Recurse -Force
+          # ANGLE and the DLLs it needs, plus their licenses
+          $a = "$p\angle-msys2\ucrt64"
+          New-Item -ItemType Directory -Force "$a\bin", "$a\share\licenses" | Out-Null
+          foreach ($d in "libEGL.dll","libGLESv2.dll","libgcc_s_seh-1.dll","libstdc++-6.dll","libwinpthread-1.dll","zlib1.dll") {
+            Copy-Item "D:\msys64\ucrt64\bin\$d" "$a\bin"
+          }
+          foreach ($l in "angleproject","libgcc","libstdc++","libwinpthread","zlib") {
+            if (Test-Path "D:\msys64\ucrt64\share\licenses\$l") { Copy-Item "D:\msys64\ucrt64\share\licenses\$l" "$a\share\licenses" -Recurse }
+          }
+          Get-ChildItem $p | Select-Object Name
+
+      - name: Version
+        id: ver
+        run: |
+          if ("${{ github.ref }}" -like "refs/tags/v*") { $v = "${{ github.ref_name }}".Substring(1) } else { $v = "0.0.0" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Game icon
+        env:
+          ICON: ${{ secrets.GAME_ICON_ICO_BASE64 }}
+        if: env.ICON != ''
+        run: |
+          $f = "${{ runner.temp }}\game_icon.ico"
+          [IO.File]::WriteAllBytes($f, [Convert]::FromBase64String($env:ICON))
+          "BDR_ICON_ICO=$f" >> $env:GITHUB_ENV
+
+      - name: Build
+        run: python -I tools/build_runtime.py --version ${{ steps.ver.outputs.version }}
+
+      - name: Package
+        run: python -I tools/package.py --version ${{ steps.ver.outputs.version }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BeanDreamsRecomp-windows-x64
+          path: build/dist/*.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Get-ChildItem build/dist/*.zip | Select-Object -First 1
+          gh release create "${{ github.ref_name }}" $zip.FullName --title "Bean Dreams Recomp ${{ github.ref_name }}" --generate-notes

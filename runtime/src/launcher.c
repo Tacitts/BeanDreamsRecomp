@@ -1,214 +1,183 @@
-/* Launcher: install the game from the player's APK, settings, saves, achievements, play.
+/* Launcher: install the game from the player's APK, settings, saves, achievements, updates, play.
  *
- * The window is drawn by hand into a 32-bit back buffer (dark theme, a banner made from the game's own
- * title screen, a sidebar of pages). The banner art and the window icon come from the player's
- * installed copy (game\cache\launcher_title.png, game\icon.png); nothing from the game is shipped.
+ * An SDL3 window; everything is drawn by hand into a 32-bit buffer (dark theme, a banner made from the
+ * game's own title screen once it's installed, a sidebar of pages) and shown through an SDL texture.
+ * The same code runs on every system; text comes from text.c, files and processes from os.c.
  *
  * Folder layout next to the executable:
- *   game\        installed game (bean-dreams.apk, libKumoGame.so, bdr_game.dll, install.json, save\,
- *                save-backups\, achievements.txt, levels.tsv, icon.png, cache\)
- *   screenshots\ screenshots taken in the game
- *   sdk\         runtime import library + header for compiling the game
- *   toolchain\   bundled llvm-mingw         (or env BDR_TOOLCHAIN)
- *   python\      bundled embeddable Python  (or env BDR_PYTHON)
- *   translator\  recomp + tools scripts     (or env BDR_TRANSLATOR = repository root)
+ *   game/        installed game (bean-dreams.apk, libKumoGame.so, the compiled game library, install.json,
+ *                save/, save-backups/, achievements.txt, levels.tsv, icon.png, cache/)
+ *   screenshots/ screenshots taken in the game
+ *   sdk/         runtime import library + header for compiling the game
+ *   toolchain/   bundled compiler (Windows)          (or env BDR_TOOLCHAIN)
+ *   python/      bundled embeddable Python (Windows) (or env BDR_PYTHON)
+ *   translator/  recomp + tools scripts               (or env BDR_TRANSLATOR = repository root)
  *   bdr_settings.ini
  */
-#define UNICODE
-#define _UNICODE
-#define WINVER 0x0A00          /* Windows 10: per-monitor DPI APIs */
-#define _WIN32_WINNT 0x0A00
 #include "rt.h"
+#include "os.h"
 #include "version.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
-#include <windowsx.h>
-#include <commctrl.h>
-#include <commdlg.h>
-#include <shellapi.h>
 #include <SDL3/SDL.h>
 
-#define WM_APP_PROGRESS (WM_APP + 1)
-#define WM_APP_FINISHED (WM_APP + 2)
-#define WM_APP_TITLE    (WM_APP + 3)
-#define WM_APP_UPDATE   (WM_APP + 4)   /* wp: 0 check finished, 1 progress, 2 update finished (lp: ok) */
+/* user events (SDL_EVENT_USER + n) from worker threads */
+enum { EV_PROGRESS, EV_INSTALL_DONE, EV_TITLE_DONE, EV_CHECK_DONE, EV_UPDATE_PROGRESS, EV_UPDATE_DONE, EV_FILE_CHOSEN };
+static Uint32 ev_base;
 
-static HWND wnd;
-static float K = 1.0f;   /* DPI scale */
-static wchar_t exe_dir[MAX_PATH], game_dir[MAX_PATH], settings_path[MAX_PATH];
-static volatile LONG installing;
-static wchar_t last_error[512];
+static SDL_Window *win;
+static SDL_Renderer *ren;
+static SDL_Texture *tex;
+static float K = 1.0f;          /* pixels per layout unit */
+static float density = 1.0f;    /* pixels per window coordinate (mouse events) */
+static int running, need_redraw;
+static SDL_AtomicInt installing;
+static char last_error[512];
 static int play_requested;
 
-/* ------------------------------------------------------------ paths & install state */
-
-void rt_paths_init(void) {
-    GetModuleFileNameW(NULL, exe_dir, MAX_PATH);
-    wchar_t *slash = wcsrchr(exe_dir, L'\\');
-    if (slash) *slash = 0;
-    swprintf(game_dir, MAX_PATH, L"%ls\\game", exe_dir);
-    swprintf(settings_path, MAX_PATH, L"%ls\\bdr_settings.ini", exe_dir);
-    rt_settings_path(settings_path);
+static void post(int code, int a, void *p) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = ev_base + (Uint32)code;
+    e.user.code = a;
+    e.user.data1 = p;
+    SDL_PushEvent(&e);
 }
 
-const wchar_t *rt_exe_dir(void) { return exe_dir; }
-const wchar_t *rt_game_dir(void) { return game_dir; }
+static void redraw(void) { need_redraw = 1; }
 
-static int exists(const wchar_t *p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
+/* ------------------------------------------------------------ install state */
+
+static char *game_path(char *out, const char *name) { return os_join(out, OS_PATH, os_game_dir(), name, NULL); }
 
 int rt_game_installed(void) {
-    wchar_t p[MAX_PATH], d[MAX_PATH];
-    swprintf(p, MAX_PATH, L"%ls\\install.json", game_dir);
-    swprintf(d, MAX_PATH, L"%ls\\bdr_game.dll", game_dir);
-    return exists(p) && exists(d);
+    char p[OS_PATH], d[OS_PATH];
+    game_path(p, "install.json");
+#if defined(_WIN32)
+    game_path(d, "bdr_game.dll");
+#elif defined(__APPLE__)
+    game_path(d, "bdr_game.dylib");
+#else
+    game_path(d, "bdr_game.so");
+#endif
+    return os_exists(p) && os_exists(d);
 }
 
 int rt_game_needs_rebuild(void) {
-    wchar_t p[MAX_PATH];
-    swprintf(p, MAX_PATH, L"%ls\\install.json", game_dir);
-    FILE *f = _wfopen(p, L"rb");
-    if (!f) return 0;
-    char buf[2048] = {0};
-    fread(buf, 1, sizeof buf - 1, f);
-    fclose(f);
+    char p[OS_PATH];
+    char *buf = os_read_file(game_path(p, "install.json"), NULL);
+    if (!buf) return 0;
     const char *v = strstr(buf, "\"translator_version\"");
     int ver = v ? atoi(strchr(v, ':') + 1) : 0;
+    free(buf);
     return ver != BDR_TRANSLATOR_VERSION;
 }
 
-/* ------------------------------------------------------------ tool locations, child processes */
+/* ------------------------------------------------------------ tools, child processes */
 
-static void tool_path(wchar_t *out, const wchar_t *bundled_rel, const wchar_t *env, const wchar_t *env_suffix) {
-    swprintf(out, MAX_PATH, L"%ls\\%ls", exe_dir, bundled_rel);
-    if (exists(out)) return;
-    wchar_t e[MAX_PATH];
-    if (GetEnvironmentVariableW(env, e, MAX_PATH)) swprintf(out, MAX_PATH, L"%ls%ls", e, env_suffix);
+/* a bundled tool next to the exe, or the environment variable's folder + suffix, or `fallback` */
+static void tool_path(char *out, const char *bundled_rel, const char *env, const char *env_suffix, const char *fallback) {
+    os_join(out, OS_PATH, os_exe_dir(), bundled_rel, NULL);
+    if (os_exists(out)) return;
+    const char *e = SDL_getenv(env);
+    if (e) { snprintf(out, OS_PATH, "%s%s", e, env_suffix); return; }
+    snprintf(out, OS_PATH, "%s", fallback);
 }
 
-static void post_progress(int pct, const char *msg) {
-    if (!wnd) { printf("%3d%% %s\n", pct, msg); fflush(stdout); return; }   /* --install (no window) */
-    wchar_t *w = malloc(512 * sizeof(wchar_t));
-    MultiByteToWideChar(CP_UTF8, 0, msg, -1, w, 512);
-    PostMessageW(wnd, WM_APP_PROGRESS, (WPARAM)pct, (LPARAM)w);
-}
+typedef struct { FILE *log; int cli; } ScriptCtx;
 
-/* Run a translator script with the bundled Python; progress lines "@@ <pct> <msg>" are forwarded.
- * Returns the exit code; on failure last_error holds the reason. */
-static DWORD run_script(const wchar_t *script_rel, const wchar_t *args, const wchar_t *log_name) {
-    wchar_t python[MAX_PATH], script[MAX_PATH], cmd[4096], logpath[MAX_PATH], rel[MAX_PATH];
-    tool_path(python, L"python\\python.exe", L"BDR_PYTHON", L"");
-    swprintf(rel, MAX_PATH, L"translator\\tools\\%ls", script_rel);
-    wchar_t suffix[MAX_PATH];
-    swprintf(suffix, MAX_PATH, L"\\tools\\%ls", script_rel);
-    tool_path(script, rel, L"BDR_TRANSLATOR", suffix);
-    CreateDirectoryW(game_dir, NULL);
-    swprintf(cmd, 4096, L"\"%ls\" -I -u \"%ls\" %ls", python, script, args);
-    swprintf(logpath, MAX_PATH, L"%ls\\%ls", game_dir, log_name);
-    FILE *log = _wfopen(logpath, L"w");
-    if (log) fwprintf(log, L"%ls\n", cmd);
-
-    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
-    HANDLE rd, wr;
-    CreatePipe(&rd, &wr, &sa, 0);
-    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW si = {sizeof si};
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = si.hStdError = wr;
-    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    PROCESS_INFORMATION pi;
-    int ok = CreateProcessW(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, exe_dir, &si, &pi);
-    CloseHandle(wr);
-    DWORD code = 1;
-    last_error[0] = 0;
-    if (!ok) {
-        swprintf(last_error, 512, L"Could not start %ls.", python);
-    } else {
-        char buf[4096], line[4096];
-        size_t ll = 0;
-        DWORD n;
-        while (ReadFile(rd, buf, sizeof buf, &n, NULL) && n) {
-            for (DWORD i = 0; i < n; i++) {
-                if (buf[i] == '\r') continue;
-                if (buf[i] != '\n' && ll < sizeof line - 1) { line[ll++] = buf[i]; continue; }
-                line[ll] = 0;
-                ll = 0;
-                if (log) { fprintf(log, "%s\n", line); fflush(log); }
-                if (!strncmp(line, "@@error ", 8)) MultiByteToWideChar(CP_UTF8, 0, line + 8, -1, last_error, 512);
-                else if (!strncmp(line, "@@ ", 3)) {
-                    char *msg = NULL;
-                    int pct = (int)strtol(line + 3, &msg, 10);
-                    post_progress(pct, msg && *msg ? msg + 1 : "");
-                }
-            }
-        }
-        WaitForSingleObject(pi.hProcess, INFINITE);
-        GetExitCodeProcess(pi.hProcess, &code);
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-        if (code && !last_error[0]) swprintf(last_error, 512, L"The script stopped with an error (see game\\%ls).", log_name);
+static void script_line(void *ctx, const char *line) {
+    ScriptCtx *c = ctx;
+    if (c->log) { fprintf(c->log, "%s\n", line); fflush(c->log); }
+    if (!strncmp(line, "@@error ", 8)) snprintf(last_error, sizeof last_error, "%s", line + 8);
+    else if (!strncmp(line, "@@ ", 3)) {
+        char *msg = NULL;
+        int pct = (int)strtol(line + 3, &msg, 10);
+        msg = msg && *msg ? msg + 1 : "";
+        if (c->cli) { printf("%3d%% %s\n", pct, msg); fflush(stdout); }
+        else post(EV_PROGRESS, pct, SDL_strdup(msg));
     }
-    CloseHandle(rd);
-    if (log) fclose(log);
-    return code;
 }
 
-static DWORD WINAPI install_thread(LPVOID param) {
-    wchar_t *apk = param, args[4096], toolchain[MAX_PATH];
-    tool_path(toolchain, L"toolchain", L"BDR_TOOLCHAIN", L"");
-    swprintf(args, 4096, L"\"%ls\" --game \"%ls\" --toolchain \"%ls\" --sdk \"%ls\\sdk\"", apk, game_dir, toolchain, exe_dir);
-    DWORD code = run_script(L"install_game.py", args, L"install.log");
-    free(apk);
-    if (wnd) PostMessageW(wnd, WM_APP_FINISHED, code, 0);
-    else if (code) printf("install failed: %ls\n", last_error);
-    return code;
+/* Run a translator script with Python; progress lines "@@ <pct> <msg>" are forwarded.
+ * Returns the exit code; on failure last_error holds the reason. */
+static int run_script(const char *script, const char *const *args, const char *log_name, int cli) {
+    char python[OS_PATH], path[OS_PATH], rel[OS_PATH], suffix[OS_PATH], logpath[OS_PATH];
+#ifdef _WIN32
+    tool_path(python, "python" OS_SEP "python.exe", "BDR_PYTHON", "", "python");
+#else
+    tool_path(python, "python" OS_SEP "bin" OS_SEP "python3", "BDR_PYTHON", "", "python3");
+#endif
+    os_join(rel, sizeof rel, "translator", "tools", script, NULL);
+    os_join(suffix, sizeof suffix, "", "tools", script, NULL);
+    tool_path(path, rel, "BDR_TRANSLATOR", suffix, rel);
+    os_mkdir(os_game_dir());
+    const char *argv[32];
+    int n = 0;
+    argv[n++] = python; argv[n++] = "-I"; argv[n++] = "-u"; argv[n++] = path;
+    for (int i = 0; args[i] && n < 31; i++) argv[n++] = args[i];
+    argv[n] = NULL;
+    ScriptCtx c = {os_fopen(game_path(logpath, log_name), "w"), cli};
+    if (c.log) { for (int i = 0; i < n; i++) fprintf(c.log, "%s%s", i ? " " : "", argv[i]); fprintf(c.log, "\n"); }
+    last_error[0] = 0;
+    int code = os_run(argv, os_exe_dir(), script_line, &c, NULL);
+    if (code < 0) snprintf(last_error, sizeof last_error, "Could not start %s.", python);
+    else if (code && !last_error[0]) snprintf(last_error, sizeof last_error, "The script stopped with an error (see game" OS_SEP "%s).", log_name);
+    if (c.log) fclose(c.log);
+    return code ? (code < 0 ? 1 : code) : 0;
+}
+
+static int install(const char *apk, int cli) {
+    char toolchain[OS_PATH], sdk[OS_PATH];
+    tool_path(toolchain, "toolchain", "BDR_TOOLCHAIN", "", "");
+    os_join(sdk, sizeof sdk, os_exe_dir(), "sdk", NULL);
+    const char *args[] = {apk, "--game", os_game_dir(), "--toolchain", toolchain, "--sdk", sdk, NULL};
+    return run_script("install_game.py", args, "install.log", cli);
+}
+
+static int SDLCALL install_thread(void *param) {
+    int code = install(param, 0);
+    SDL_free(param);
+    post(EV_INSTALL_DONE, code, NULL);
+    return 0;
 }
 
 /* --install APK: run the same installer as the launcher button, without a window (for testing). */
-int rt_install_cli(const wchar_t *apk) { return (int)install_thread(_wcsdup(apk)); }
+int rt_install_cli(const char *apk) {
+    int code = install(apk, 1);
+    if (code) printf("install failed: %s\n", last_error);
+    return code;
+}
 
 /* ------------------------------------------------------------ title art (runs the game hidden) */
 
-static HANDLE grab_process;
-static volatile LONG grabbing;
+static SDL_AtomicInt grabbing;
+static volatile long grab_cancel;
 
-static void title_art_path(wchar_t *out) { swprintf(out, MAX_PATH, L"%ls\\cache\\launcher_title.png", game_dir); }
+static void title_art_path(char *out) { os_join(out, OS_PATH, os_game_dir(), "cache", "launcher_title.png", NULL); }
 
-static DWORD WINAPI grab_thread(LPVOID unused) {
-    wchar_t exe[MAX_PATH], cmd[MAX_PATH + 32];
-    GetModuleFileNameW(NULL, exe, MAX_PATH);
-    swprintf(cmd, MAX_PATH + 32, L"\"%ls\" --grab-title", exe);
-    DWORD code = 1;
-    for (int attempt = 0; attempt < 2; attempt++) {   /* a new save first plays the intro: retry once */
-        STARTUPINFOW si = {sizeof si};
-        PROCESS_INFORMATION pi;
-        if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, exe_dir, &si, &pi)) break;
-        CloseHandle(pi.hThread);
-        grab_process = pi.hProcess;
-        WaitForSingleObject(pi.hProcess, 120000);
-        GetExitCodeProcess(pi.hProcess, &code);
-        if (code == STILL_ACTIVE) TerminateProcess(pi.hProcess, 1);
-        grab_process = NULL;
-        CloseHandle(pi.hProcess);
+static int SDLCALL grab_thread(void *unused) {
+    const char *argv[] = {os_exe_path(), "--grab-title", NULL};
+    int code = 1;
+    for (int attempt = 0; attempt < 2 && !grab_cancel; attempt++) {   /* a new save first plays the intro: retry once */
+        code = os_run(argv, os_exe_dir(), NULL, NULL, &grab_cancel);
         if (code != 3) break;
     }
-    InterlockedExchange(&grabbing, 0);
-    if (wnd) PostMessageW(wnd, WM_APP_TITLE, code, 0);
+    SDL_SetAtomicInt(&grabbing, 0);
+    post(EV_TITLE_DONE, code, NULL);
     return 0;
 }
 
 static void start_title_grab(void) {
-    if (!rt_game_installed() || rt_game_needs_rebuild() || InterlockedCompareExchange(&grabbing, 1, 0)) return;
-    CloseHandle(CreateThread(NULL, 0, grab_thread, NULL, 0, NULL));
+    if (!rt_game_installed() || rt_game_needs_rebuild() || !SDL_CompareAndSwapAtomicInt(&grabbing, 0, 1)) return;
+    grab_cancel = 0;
+    SDL_DetachThread(SDL_CreateThread(grab_thread, "title-art", NULL));
 }
 
-static void stop_title_grab(void) {
-    HANDLE h = grab_process;
-    if (h) TerminateProcess(h, 1);
-}
+static void stop_title_grab(void) { grab_cancel = 1; }
 
 /* ------------------------------------------------------------ drawing: back buffer + primitives */
 
@@ -222,28 +191,20 @@ enum {
     C_ERR = 0x5A1F24, C_ERR_EDGE = 0x9A3A42, C_ERR_DOT = 0xFF7A7A,
 };
 
-static HDC bb_dc;
-static HBITMAP bb_bmp;
 static uint32_t *bb;     /* 0x00RRGGBB per pixel */
 static int bb_w, bb_h;
-static HFONT f_body, f_small, f_nav, f_head, f_card, f_play, f_btn, f_big, f_key;
+static RtFont *f_body, *f_small, *f_nav, *f_head, *f_card, *f_play, *f_btn, *f_big, *f_key;
 
 static int S_(float v) { return (int)lroundf(v * K); }
 
 static void bb_resize(int w, int h) {
-    if (w == bb_w && h == bb_h && bb_bmp) return;
-    if (bb_bmp) DeleteObject(bb_bmp);
-    if (!bb_dc) bb_dc = CreateCompatibleDC(NULL);
-    BITMAPINFO bi = {0};
-    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-    bi.bmiHeader.biWidth = w;
-    bi.bmiHeader.biHeight = -h;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bb_bmp = CreateDIBSection(bb_dc, &bi, DIB_RGB_COLORS, (void **)&bb, NULL, 0);
-    SelectObject(bb_dc, bb_bmp);
+    if (w == bb_w && h == bb_h && bb) return;
+    free(bb);
+    bb = calloc((size_t)w * h, 4);
     bb_w = w;
     bb_h = h;
+    if (tex) SDL_DestroyTexture(tex);
+    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
 }
 
 static inline void px_blend(uint32_t *d, Color c, float a) {
@@ -258,7 +219,6 @@ static inline void px_blend(uint32_t *d, Color c, float a) {
 
 /* Filled rounded rectangle (pixels), anti-aliased corners, with opacity. */
 static void rrect(int x, int y, int w, int h, float r, Color c, float alpha) {
-    GdiFlush();
     if (r * 2 > w) r = w / 2.0f;
     if (r * 2 > h) r = h / 2.0f;
     for (int yy = y < 0 ? 0 : y; yy < y + h && yy < bb_h; yy++) {
@@ -290,7 +250,6 @@ static void circle(int cx, int cy, float r, Color c) { rrect((int)(cx - r), (int
 
 /* Straight-alpha BGRA image at (x, y), clipped. */
 static void blit(const RtImage32 *img, int x, int y, float alpha) {
-    GdiFlush();
     for (int j = 0; j < img->h; j++) {
         int yy = y + j;
         if (yy < 0 || yy >= bb_h) continue;
@@ -304,106 +263,177 @@ static void blit(const RtImage32 *img, int x, int y, float alpha) {
     }
 }
 
-static void text(const wchar_t *s, HFONT f, Color c, int x, int y, int w, int h, UINT flags) {
-    SelectObject(bb_dc, f);
-    SetBkMode(bb_dc, TRANSPARENT);
-    SetTextColor(bb_dc, RGB((c >> 16) & 255, (c >> 8) & 255, c & 255));
-    RECT r = {x, y, x + w, y + h};
-    DrawTextW(bb_dc, s, -1, &r, flags | DT_NOPREFIX);
+/* ------------------------------------------------------------ text layout */
+
+enum { DT_LEFT = 0, DT_CENTER = 1, DT_RIGHT = 2, DT_VCENTER = 4, DT_SINGLELINE = 8, DT_WORDBREAK = 16,
+       DT_END_ELLIPSIS = 32, DT_PATH_ELLIPSIS = 64 };
+#define ELLIPSIS "\xe2\x80\xa6"
+
+static int text_width(const char *s, RtFont *f) { return (int)ceilf(rt_font_text_width(f, s, -1)); }
+
+/* Fit s into w pixels: keep the start (END) or both ends (PATH), with "…" in between. */
+static void ellipsize(const char *s, RtFont *f, int w, int path, char *out, size_t cap) {
+    if (rt_font_text_width(f, s, -1) <= w) { snprintf(out, cap, "%s", s); return; }
+    float ew = rt_font_text_width(f, ELLIPSIS, -1);
+    size_t n = strlen(s);
+    if (!path) {
+        size_t keep = n;
+        while (keep > 0 && rt_font_text_width(f, s, (int)keep) + ew > w) {
+            do keep--; while (keep > 0 && ((unsigned char)s[keep] & 0xC0) == 0x80);
+        }
+        snprintf(out, cap, "%.*s" ELLIPSIS, (int)keep, s);
+        return;
+    }
+    size_t head = n / 2, tail = n / 2;   /* bytes kept at the start and the end */
+    while (head + tail > 0 && rt_font_text_width(f, s, (int)head) + rt_font_text_width(f, s + n - tail, -1) + ew > w) {
+        if (head >= tail && head) do head--; while (head > 0 && ((unsigned char)s[head] & 0xC0) == 0x80);
+        else if (tail) do tail--; while (tail > 0 && ((unsigned char)s[n - tail] & 0xC0) == 0x80);
+    }
+    snprintf(out, cap, "%.*s" ELLIPSIS "%s", (int)head, s, s + n - tail);
 }
 
-static int text_width(const wchar_t *s, HFONT f) {
-    SelectObject(bb_dc, f);
-    RECT r = {0, 0, 10000, 1000};
-    DrawTextW(bb_dc, s, -1, &r, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-    return r.right;
+static void draw_line(const char *s, int len, RtFont *f, Color c, int x, int y, int w, int h, int flags, int baseline) {
+    float tw = rt_font_text_width(f, s, len);
+    float tx = flags & DT_CENTER ? x + (w - tw) / 2 : flags & DT_RIGHT ? x + w - tw : x;
+    rt_font_draw(f, s, len, bb, bb_w, bb_h, tx, (float)baseline, c, 1, x, y, x + w, y + h);
 }
 
-static int text_height(const wchar_t *s, HFONT f, int w) {
-    SelectObject(bb_dc, f);
-    RECT r = {0, 0, w, 1000};
-    DrawTextW(bb_dc, s, -1, &r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-    return r.bottom;
+/* Word-wrapped lines of s within w: calls fn for each (start, length). Returns the line count. */
+static int wrap(const char *s, RtFont *f, int w, void (*fn)(void *, const char *, int, int), void *ctx) {
+    int lines = 0;
+    while (*s) {
+        const char *best = NULL, *p = s;
+        while (*p && *p != '\n') {
+            const char *q = p;
+            while (*q == ' ') q++;
+            const char *e = q;
+            while (*e && *e != ' ' && *e != '\n') e++;
+            if (rt_font_text_width(f, s, (int)(e - s)) > w && best) break;
+            best = e;
+            p = e;
+        }
+        if (!best) best = p;
+        if (fn) fn(ctx, s, (int)(best - s), lines);
+        lines++;
+        s = best;
+        while (*s == ' ') s++;
+        if (*s == '\n') s++;
+    }
+    return lines;
 }
 
-static HFONT make_font(int px, int weight) {
-    return CreateFontW(-S_(px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                       CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+typedef struct { RtFont *f; Color c; int x, y, w, h, flags, lh; } WrapDraw;
+
+static void wrap_draw(void *ctx, const char *s, int len, int line) {
+    WrapDraw *d = ctx;
+    int top = d->y + line * d->lh;
+    draw_line(s, len, d->f, d->c, d->x, d->y, d->w, d->h, d->flags, top + (int)lroundf(rt_font_ascent(d->f)));
+}
+
+static void text(const char *s, RtFont *f, Color c, int x, int y, int w, int h, int flags) {
+    int lh = (int)ceilf(rt_font_line_height(f));
+    if (flags & DT_WORDBREAK) {
+        WrapDraw d = {f, c, x, y, w, h, flags, lh};
+        wrap(s, f, w, wrap_draw, &d);
+        return;
+    }
+    char buf[1024];
+    if (flags & (DT_END_ELLIPSIS | DT_PATH_ELLIPSIS)) { ellipsize(s, f, w, (flags & DT_PATH_ELLIPSIS) != 0, buf, sizeof buf); s = buf; }
+    int top = flags & DT_VCENTER ? y + (h - lh) / 2 : y;
+    draw_line(s, -1, f, c, x, y, w, h, flags, top + (int)lroundf(rt_font_ascent(f)));
+}
+
+static int text_height(const char *s, RtFont *f, int w) {
+    return wrap(s, f, w, NULL, NULL) * (int)ceilf(rt_font_line_height(f));
 }
 
 static void make_fonts(void) {
-    HFONT *all[] = {&f_body, &f_small, &f_nav, &f_head, &f_card, &f_play, &f_btn, &f_big, &f_key};
-    for (unsigned i = 0; i < sizeof all / sizeof *all; i++) if (*all[i]) DeleteObject(*all[i]);
-    f_body = make_font(15, FW_NORMAL);
-    f_small = make_font(13, FW_NORMAL);
-    f_nav = make_font(16, FW_SEMIBOLD);
-    f_head = make_font(22, FW_SEMIBOLD);
-    f_card = make_font(16, FW_SEMIBOLD);
-    f_play = make_font(30, FW_BOLD);
-    f_btn = make_font(14, FW_SEMIBOLD);
-    f_big = make_font(40, FW_BOLD);
-    f_key = make_font(13, FW_SEMIBOLD);
+    f_body = rt_font_get(RT_FONT_REGULAR, 15 * K);
+    f_small = rt_font_get(RT_FONT_REGULAR, 13 * K);
+    f_nav = rt_font_get(RT_FONT_SEMIBOLD, 16 * K);
+    f_head = rt_font_get(RT_FONT_SEMIBOLD, 22 * K);
+    f_card = rt_font_get(RT_FONT_SEMIBOLD, 16 * K);
+    f_play = rt_font_get(RT_FONT_BOLD, 30 * K);
+    f_btn = rt_font_get(RT_FONT_SEMIBOLD, 14 * K);
+    f_big = rt_font_get(RT_FONT_BOLD, 40 * K);
+    f_key = rt_font_get(RT_FONT_SEMIBOLD, 13 * K);
 }
 
 /* ------------------------------------------------------------ hit testing */
 
 enum {
-    H_NONE, H_NAV, H_PLAY = 20, H_SAVE, H_QUIT, H_INSTALL, H_SHORTCUT,
+    H_NONE, H_NAV, H_PLAY = 20, H_SAVE, H_QUIT, H_INSTALL, H_SHORTCUT, H_EDIT,
     H_DROP = 40, H_TOGGLE = 80, H_SLIDER = 120, H_CELL = 140, H_DEFAULTS = 200, H_LIST = 210,
     H_RESTORE = 300, H_BACKUP, H_FOLDER, H_OPEN_GAME, H_OPEN_SHOTS, H_OPEN_LOG, H_OPEN_LICENSES, H_RETITLE, H_UPDATE, H_CHECK_UPDATE,
+    H_DROP_ITEM = 400, H_DROP_BACKDROP = 499,
 };
-typedef struct { RECT r; int id; } Hit;
-static Hit hits[160];
+typedef struct { int x0, y0, x1, y1, id; } Hit;
+static Hit hits[200];
 static int n_hits, hover, pressed;
 
 static void hit(int x, int y, int w, int h, int id) {
-    if (n_hits < (int)(sizeof hits / sizeof *hits)) hits[n_hits++] = (Hit){{x, y, x + w, y + h}, id};
+    if (n_hits < (int)(sizeof hits / sizeof *hits)) hits[n_hits++] = (Hit){x, y, x + w, y + h, id};
 }
 
 static int hit_at(int x, int y) {
-    for (int i = n_hits - 1; i >= 0; i--) {
-        POINT p = {x, y};
-        if (PtInRect(&hits[i].r, p)) return hits[i].id;
-    }
+    for (int i = n_hits - 1; i >= 0; i--)
+        if (x >= hits[i].x0 && x < hits[i].x1 && y >= hits[i].y0 && y < hits[i].y1) return hits[i].id;
     return H_NONE;
 }
 
-static RECT hit_rect(int id) {
-    for (int i = 0; i < n_hits; i++) if (hits[i].id == id) return hits[i].r;
-    return (RECT){0};
+static Hit hit_rect(int id) {
+    for (int i = 0; i < n_hits; i++) if (hits[i].id == id) return hits[i];
+    return (Hit){0};
+}
+
+/* ------------------------------------------------------------ dialogs */
+
+static int ask(const char *title, const char *msg, int cancel) {   /* 1 yes, 0 no, -1 cancel */
+    SDL_MessageBoxButtonData b[3] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Yes"},
+        {cancel ? 0 : SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "No"},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, -1, "Cancel"},
+    };
+    SDL_MessageBoxData d = {SDL_MESSAGEBOX_INFORMATION, win, title, msg, cancel ? 3 : 2, b, NULL};
+    int r = 0;
+    if (!SDL_ShowMessageBox(&d, &r)) return 0;
+    return r;
+}
+
+static void inform(const char *title, const char *msg, int error) {
+    SDL_ShowSimpleMessageBox(error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION, title, msg, win);
 }
 
 /* ------------------------------------------------------------ state */
 
 enum { P_PLAY, P_DISPLAY, P_GRAPHICS, P_GAMEPLAY, P_CONTROLS, P_SAVES, P_ACHIEVEMENTS, P_ABOUT, P_COUNT };
-static const wchar_t *PAGE_NAMES[P_COUNT] = {L"Play", L"Display", L"Graphics", L"Gameplay", L"Controls", L"Saves",
-                                             L"Achievements", L"About"};
+static const char *PAGE_NAMES[P_COUNT] = {"Play", "Display", "Graphics", "Gameplay", "Controls", "Saves",
+                                          "Achievements", "About"};
 static int page;
 static RtSettings opt, opt_saved;
 static int install_pct;
-static wchar_t install_msg[512];
-static RtImage32 *title_src, *banner, *icon_img, *icon_small;
+static char install_msg[512];
+static RtImage32 *title_src, *banner;
 static int banner_w, banner_h;
-static HWND discord_edit;
-static HBRUSH edit_brush;
 static int capturing = -1, capture_col;   /* controls: action row and column (0 key, 1 key 2, 2 pad) */
-static int sdl_pad_ready;
 static int slider_drag;
 static int saves_sel = -1, saves_scroll, ach_scroll;
-static wchar_t saves_names[64][64];
+static char saves_names[64][64];
 static int saves_count;
 static char flash[128];
-static ULONGLONG flash_until;
+static Uint64 flash_until;
+static int edit_focus;                    /* the Discord ID field has the keyboard */
+static int drop_open = -1;                /* an open dropdown list */
+static int drop_x, drop_y, drop_w;
 
 static int dirty(void) { return memcmp(&opt, &opt_saved, sizeof opt) != 0; }
 static void save_settings(void) { rt_settings_save(&opt); opt_saved = opt; }
-static void redraw(void) { InvalidateRect(wnd, NULL, FALSE); }
-static void say(const char *msg) { snprintf(flash, sizeof flash, "%s", msg); flash_until = GetTickCount64() + 3500; SetTimer(wnd, 2, 3600, NULL); redraw(); }
+static void say(const char *msg) { snprintf(flash, sizeof flash, "%s", msg); flash_until = SDL_GetTicks() + 3500; redraw(); }
 
-static const struct { int w, h; const wchar_t *label; } SIZES[] = {
-    {1280, 720, L"1280 \x00d7 720"}, {1600, 900, L"1600 \x00d7 900"}, {1920, 1080, L"1920 \x00d7 1080"},
-    {2560, 1080, L"2560 \x00d7 1080 (21:9)"}, {2560, 1440, L"2560 \x00d7 1440"}, {3440, 1440, L"3440 \x00d7 1440 (21:9)"},
-    {3840, 1080, L"3840 \x00d7 1080 (32:9)"}, {3840, 2160, L"3840 \x00d7 2160"},
+static const struct { int w, h; const char *label; } SIZES[] = {
+    {1280, 720, "1280 × 720"}, {1600, 900, "1600 × 900"}, {1920, 1080, "1920 × 1080"},
+    {2560, 1080, "2560 × 1080 (21:9)"}, {2560, 1440, "2560 × 1440"}, {3440, 1440, "3440 × 1440 (21:9)"},
+    {3840, 1080, "3840 × 1080 (32:9)"}, {3840, 2160, "3840 × 2160"},
 };
 #define N_SIZES ((int)(sizeof SIZES / sizeof *SIZES))
 static const int MSAA[] = {0, 2, 4, 8};
@@ -424,18 +454,24 @@ static int drop_count(int d) {
     }
     return 0;
 }
-static void drop_label(int d, int i, wchar_t *out) {
-    static const wchar_t *R[] = {L"Automatic", L"Driver OpenGL ES", L"ANGLE (Direct3D 11)"};
-    static const wchar_t *M[] = {L"Off", L"2\x00d7 MSAA", L"4\x00d7 MSAA", L"8\x00d7 MSAA"};
-    static const wchar_t *F[] = {L"Smooth", L"Crisp pixels"};
-    static const wchar_t *B[] = {L"Off", L"Keep 5", L"Keep 10", L"Keep 20"};
+static void drop_label(int d, int i, char *out) {
+#ifdef _WIN32
+    static const char *R[] = {"Automatic", "Driver OpenGL ES", "ANGLE (Direct3D 11)"};
+#elif defined(__APPLE__)
+    static const char *R[] = {"Automatic", "Driver OpenGL ES", "ANGLE (Metal)"};
+#else
+    static const char *R[] = {"Automatic", "Driver OpenGL ES", "ANGLE (Vulkan)"};
+#endif
+    static const char *M[] = {"Off", "2× MSAA", "4× MSAA", "8× MSAA"};
+    static const char *F[] = {"Smooth", "Crisp pixels"};
+    static const char *B[] = {"Off", "Keep 5", "Keep 10", "Keep 20"};
     switch (d) {
-    case D_SIZE: wcscpy(out, SIZES[i].label); break;
-    case D_RENDERER: wcscpy(out, R[i]); break;
-    case D_MSAA: wcscpy(out, M[i]); break;
-    case D_SCALE: swprintf(out, 32, L"%d%%", SCALES[i]); break;
-    case D_FILTER: wcscpy(out, F[i]); break;
-    case D_BACKUPS: wcscpy(out, B[i]); break;
+    case D_SIZE: strcpy(out, SIZES[i].label); break;
+    case D_RENDERER: strcpy(out, R[i]); break;
+    case D_MSAA: strcpy(out, M[i]); break;
+    case D_SCALE: snprintf(out, 32, "%d%%", SCALES[i]); break;
+    case D_FILTER: strcpy(out, F[i]); break;
+    case D_BACKUPS: strcpy(out, B[i]); break;
     }
 }
 static int drop_get(int d) {
@@ -485,7 +521,7 @@ static int *toggle_ptr(int t) {
 static int content_x(void) { return S_(SIDE_W + 24); }
 static int content_w(void) { return bb_w - content_x() - S_(24); }
 
-static void button(int id, const wchar_t *label, int x, int y, int w, int h, int enabled, int accent) {
+static void button(int id, const char *label, int x, int y, int w, int h, int enabled, int accent) {
     Color fillc = accent ? (hover == id ? C_ACCENT_HI : C_ACCENT) : (hover == id && enabled ? C_PANEL_HI : C_PANEL);
     if (!enabled) fillc = accent ? 0x34343C : 0x232329;
     if (pressed == id && enabled) fillc = accent ? C_ACCENT_LO : C_BORDER;
@@ -494,23 +530,48 @@ static void button(int id, const wchar_t *label, int x, int y, int w, int h, int
     if (enabled) hit(x, y, w, h, id);
 }
 
-static void label_row(const wchar_t *label, const wchar_t *help, int y) {
+static void label_row(const char *label, const char *help, int y) {
     int x = content_x();
     text(label, f_body, C_TEXT, x, y, S_(250), S_(22), DT_SINGLELINE | DT_VCENTER);
-    if (help) text(help, f_small, C_DIM, x, y + S_(22), S_(250), S_(18), DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (help) text(help, f_small, C_DIM, x, y + S_(22), S_(290), S_(18), DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+static void chevron(int cx, int cy, Color c) {
+    for (int i = 0; i < S_(5); i++) {
+        fill(cx - S_(5) + i, cy - S_(2) + i, 1 + S_(1), 1 + S_(1), c);
+        fill(cx + S_(4) - i, cy - S_(2) + i, 1 + S_(1), 1 + S_(1), c);
+    }
 }
 
 static void dropdown(int d, int x, int y, int w, int enabled) {
     int id = H_DROP + d, h = S_(32);
-    card(x, y, w, h, S_(5), enabled && hover == id ? C_PANEL_HI : C_PANEL, C_BORDER);
-    wchar_t s[64];
+    card(x, y, w, h, S_(5), enabled && (hover == id || drop_open == d) ? C_PANEL_HI : C_PANEL, drop_open == d ? C_ACCENT : C_BORDER);
+    char s[64];
     drop_label(d, drop_get(d), s);
     text(s, f_body, enabled ? C_TEXT : C_FAINT, x + S_(12), y, w - S_(40), h, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    /* chevron */
-    int cx = x + w - S_(18), cy = y + h / 2;
-    for (int i = 0; i < S_(5); i++) fill(cx - S_(5) + i, cy - S_(2) + i, 1 + S_(1), 1 + S_(1), enabled ? C_DIM : C_FAINT),
-                                   fill(cx + S_(4) - i, cy - S_(2) + i, 1 + S_(1), 1 + S_(1), enabled ? C_DIM : C_FAINT);
+    chevron(x + w - S_(18), y + h / 2, enabled ? C_DIM : C_FAINT);
     if (enabled) hit(x, y, w, h, id);
+}
+
+/* the open dropdown's list, drawn last so it covers the page */
+static void draw_drop_list(void) {
+    if (drop_open < 0) return;
+    hit(0, 0, bb_w, bb_h, H_DROP_BACKDROP);   /* a click anywhere else closes it */
+    int n = drop_count(drop_open), rh = S_(30), lh = n * rh + S_(8);
+    int y = drop_y + S_(36);
+    if (y + lh > bb_h - S_(8)) y = drop_y - S_(4) - lh;   /* no room below: open upwards */
+    rrect(drop_x + S_(2), y + S_(4), drop_w, lh, S_(6), 0x000000, 0.35f);
+    card(drop_x, y, drop_w, lh, S_(6), 0x2A2A32, C_BORDER);
+    int cur = drop_get(drop_open);
+    for (int i = 0; i < n; i++) {
+        int ry = y + S_(4) + i * rh, id = H_DROP_ITEM + i;
+        if (hover == id) rrect(drop_x + S_(4), ry, drop_w - S_(8), rh, S_(4), C_PANEL_HI, 1);
+        if (i == cur) rrect(drop_x + S_(10), ry + rh / 2 - S_(3), S_(6), S_(6), S_(3), C_ACCENT, 1);
+        char s[64];
+        drop_label(drop_open, i, s);
+        text(s, f_body, i == cur ? 0xFFFFFF : C_TEXT, drop_x + S_(24), ry, drop_w - S_(32), rh, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        hit(drop_x + S_(4), ry, drop_w - S_(8), rh, id);
+    }
 }
 
 static void toggle(int t, int x, int y) {
@@ -520,45 +581,41 @@ static void toggle(int t, int x, int y) {
     hit(x, y, w, h, id);
 }
 
-static void setting_toggle(int t, const wchar_t *label, const wchar_t *help, int y) {
+static void setting_toggle(int t, const char *label, const char *help, int y) {
     label_row(label, help, y);
     toggle(t, content_x() + S_(300), y + S_(4));
 }
 
-static void setting_drop(int d, const wchar_t *label, const wchar_t *help, int y, int enabled) {
+static void setting_drop(int d, const char *label, const char *help, int y, int enabled) {
     label_row(label, help, y);
     dropdown(d, content_x() + S_(300), y, S_(300), enabled);
 }
 
-static void note(const wchar_t *s, int y) {
+static void note(const char *s, int y) {
     text(s, f_small, C_DIM, content_x(), y, content_w(), S_(60), DT_WORDBREAK);
 }
 
-static void heading(const wchar_t *s) {
+static void heading(const char *s) {
     text(s, f_head, C_TEXT, content_x(), S_(BANNER_H + 14), content_w(), S_(32), DT_SINGLELINE | DT_VCENTER);
 }
 
-/* ------------------------------------------------------------ banner */
+/* ------------------------------------------------------------ banner and icon */
 
 static void load_title_art(void) {
     if (title_src) { rt_image_free(title_src); title_src = NULL; }
     if (banner) { rt_image_free(banner); banner = NULL; }
-    wchar_t p[MAX_PATH];
+    char p[OS_PATH];
     title_art_path(p);
-    if (exists(p)) title_src = rt_image_load(p);
+    if (os_exists(p)) title_src = rt_image_load(p);
 }
 
 static void load_icon(void) {
-    if (icon_img) { rt_image_free(icon_img); icon_img = NULL; }
-    if (icon_small) { rt_image_free(icon_small); icon_small = NULL; }
     if (!rt_game_installed()) return;
-    icon_img = rt_game_icon();
-    if (!icon_img) return;
-    HICON big = rt_image_icon(icon_img, GetSystemMetrics(SM_CXICON));
-    HICON sm = rt_image_icon(icon_img, GetSystemMetrics(SM_CXSMICON));
-    HICON ob = (HICON)SendMessageW(wnd, WM_SETICON, ICON_BIG, (LPARAM)big);
-    HICON os = (HICON)SendMessageW(wnd, WM_SETICON, ICON_SMALL, (LPARAM)sm);
-    (void)ob; (void)os;   /* the class icons are shared; ones we made earlier are left to process exit */
+    RtImage32 *icon = rt_game_icon();
+    if (!icon) return;
+    SDL_Surface *s = rt_image_surface(icon);
+    if (s) { SDL_SetWindowIcon(win, s); SDL_DestroySurface(s); }
+    rt_image_free(icon);
 }
 
 static void draw_banner(void) {
@@ -579,21 +636,19 @@ static void draw_banner(void) {
         blit(banner, 0, 0, 1);
     } else {
         /* no artwork until the game is installed and has shown its title screen: a plain header */
-        GdiFlush();
         for (int y = 0; y < h; y++) {
             float t = (float)y / h;
             int r = (int)(0x26 + (0x1C - 0x26) * t), g = (int)(0x26 + (0x1C - 0x26) * t), b = (int)(0x2E + (0x21 - 0x2E) * t);
             for (int x = 0; x < w; x++) bb[y * bb_w + x] = (uint32_t)(r << 16 | g << 8 | b);
         }
-        text(L"Bean Dreams", f_big, 0xFFFFFF, 0, h / 2 - S_(46), w, S_(60), DT_CENTER | DT_SINGLELINE);
-        const wchar_t *sub = !rt_game_installed() ? L"Recompiled for Windows   \x00b7   install the game to begin"
-                             : grabbing ? L"Recompiled for Windows   \x00b7   preparing title art\x2026"
-                             : L"Recompiled for Windows";
+        text("Bean Dreams", f_big, 0xFFFFFF, 0, h / 2 - S_(46), w, S_(60), DT_CENTER | DT_SINGLELINE);
+        const char *sub = !rt_game_installed() ? "Recompiled   ·   install the game to begin"
+                          : SDL_GetAtomicInt(&grabbing) ? "Recompiled   ·   preparing title art…"
+                          : "Recompiled";
         text(sub, f_card, C_DIM, 0, h / 2 + S_(14), w, S_(30), DT_CENTER | DT_SINGLELINE);
     }
     /* fade into the window background */
     int fade = S_(56);
-    GdiFlush();
     for (int y = h - fade; y < h; y++) {
         float a = (float)(y - (h - fade)) / fade;
         for (int x = 0; x < w; x++) px_blend(&bb[y * bb_w + x], C_BG, a * a);
@@ -604,179 +659,179 @@ static void draw_banner(void) {
 
 static void read_install_info(char *game, size_t cap) {
     game[0] = 0;
-    wchar_t p[MAX_PATH];
-    swprintf(p, MAX_PATH, L"%ls\\install.json", game_dir);
-    FILE *f = _wfopen(p, L"rb");
-    if (!f) return;
-    char buf[2048] = {0};
-    fread(buf, 1, sizeof buf - 1, f);
-    fclose(f);
+    char p[OS_PATH];
+    char *buf = os_read_file(game_path(p, "install.json"), NULL);
+    if (!buf) return;
     const char *g = strstr(buf, "\"game\"");
     if (g && (g = strchr(g + 6, '"'))) {
         const char *e = strchr(g + 1, '"');
         if (e && (size_t)(e - g - 1) < cap) { memcpy(game, g + 1, (size_t)(e - g - 1)); game[e - g - 1] = 0; }
     }
+    free(buf);
 }
 
 /* ------------------------------------------------------------ updates */
 
 static RtUpdate upd;                     /* the last check's result */
-static volatile LONG checking, updating;
+static SDL_AtomicInt checking, updating;
 static int update_pct;
 static char update_err[256];
 
-static DWORD WINAPI check_thread(LPVOID unused) {
-    RtUpdate u;
-    rt_update_check(&u);
-    upd = u;
-    InterlockedExchange(&checking, 0);
-    if (wnd) PostMessageW(wnd, WM_APP_UPDATE, 0, 0);
+static int SDLCALL check_thread(void *unused) {
+    RtUpdate *u = SDL_malloc(sizeof *u);
+    rt_update_check(u);
+    post(EV_CHECK_DONE, 0, u);
     return 0;
 }
 
 static void start_update_check(void) {
-    if (updating || InterlockedCompareExchange(&checking, 1, 0)) return;
-    CloseHandle(CreateThread(NULL, 0, check_thread, NULL, 0, NULL));
+    if (SDL_GetAtomicInt(&updating) || !SDL_CompareAndSwapAtomicInt(&checking, 0, 1)) return;
+    SDL_DetachThread(SDL_CreateThread(check_thread, "update-check", NULL));
 }
 
-static void update_progress(int pct, void *ctx) {
-    if (pct != update_pct && wnd) PostMessageW(wnd, WM_APP_UPDATE, 1, (LPARAM)pct);
-}
+static void update_progress(int pct, void *ctx) { post(EV_UPDATE_PROGRESS, pct, NULL); }
 
-static DWORD WINAPI update_thread(LPVOID unused) {
+static int SDLCALL update_thread(void *unused) {
     update_err[0] = 0;
     int ok = rt_update_download_and_apply(&upd, update_progress, NULL, update_err, sizeof update_err);
-    if (wnd) PostMessageW(wnd, WM_APP_UPDATE, 2, ok);
+    post(EV_UPDATE_DONE, ok, NULL);
     return 0;
 }
 
 static void start_update(void) {
-    if (upd.state != RT_UPDATE_AVAILABLE || updating || installing) return;
-    wchar_t q[300];
-    swprintf(q, 300, L"Download and install Bean Dreams Recomp %hs?\n\nYour installed game, saves and settings are kept. "
-                     L"The launcher restarts when it's done.", upd.latest);
-    if (MessageBoxW(wnd, q, L"Update", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    if (upd.state != RT_UPDATE_AVAILABLE || SDL_GetAtomicInt(&updating) || SDL_GetAtomicInt(&installing)) return;
+    char q[300];
+    snprintf(q, sizeof q, "Download and install Bean Dreams Recomp %s?\n\nYour installed game, saves and settings are kept. "
+                          "The launcher restarts when it's done.", upd.latest);
+    if (ask("Update", q, 0) != 1) return;
     stop_title_grab();
-    updating = 1;
+    SDL_SetAtomicInt(&updating, 1);
     update_pct = 0;
-    CloseHandle(CreateThread(NULL, 0, update_thread, NULL, 0, NULL));
+    SDL_DetachThread(SDL_CreateThread(update_thread, "update", NULL));
 }
 
-static void update_status(wchar_t *out, int cap) {
-    if (updating) swprintf(out, cap, L"Downloading %hs\x2026 %d%%", upd.latest, update_pct);
-    else if (checking) swprintf(out, cap, L"Checking for updates\x2026");
+static void update_status(char *out, int cap) {
+    if (SDL_GetAtomicInt(&updating)) snprintf(out, (size_t)cap, "Downloading %s… %d%%", upd.latest, update_pct);
+    else if (SDL_GetAtomicInt(&checking)) snprintf(out, (size_t)cap, "Checking for updates…");
     else switch (upd.state) {
-    case RT_UPDATE_AVAILABLE: swprintf(out, cap, L"Version %hs is available (you have %hs).", upd.latest, upd.current); break;
-    case RT_UPDATE_CURRENT: swprintf(out, cap, L"You have the latest version (%hs).", upd.current); break;
-    case RT_UPDATE_NO_RELEASES: swprintf(out, cap, L"No releases have been published yet."); break;
-    case RT_UPDATE_ERROR: swprintf(out, cap, L"Couldn't reach GitHub to check for updates."); break;
-    default: swprintf(out, cap, L"Updates come from the project's GitHub releases."); break;
+    case RT_UPDATE_AVAILABLE: snprintf(out, (size_t)cap, "Version %s is available (you have %s).", upd.latest, upd.current); break;
+    case RT_UPDATE_CURRENT: snprintf(out, (size_t)cap, "You have the latest version (%s).", upd.current); break;
+    case RT_UPDATE_NO_RELEASES: snprintf(out, (size_t)cap, "No releases have been published yet."); break;
+    case RT_UPDATE_ERROR: snprintf(out, (size_t)cap, "Couldn't reach GitHub to check for updates."); break;
+    default: snprintf(out, (size_t)cap, "Updates come from the project's GitHub releases."); break;
     }
 }
 
 static void page_play(void) {
     int x = content_x(), w = content_w(), y = S_(BANNER_H + 18);
-    int inst = rt_game_installed(), rebuild = inst && rt_game_needs_rebuild();
+    int inst = rt_game_installed(), rebuild = inst && rt_game_needs_rebuild(), busy = SDL_GetAtomicInt(&installing);
     Color bg = C_PANEL, edge = C_BORDER, dot = C_DIM;
-    const wchar_t *title;
-    wchar_t sub[700];
-    if (installing) { title = L"Installing\x2026"; swprintf(sub, 700, L"%ls", install_msg); dot = C_ACCENT; }
-    else if (last_error[0]) { bg = C_ERR; edge = C_ERR_EDGE; dot = C_ERR_DOT; title = L"Installation failed"; swprintf(sub, 700, L"%ls", last_error); }
-    else if (rebuild) { bg = C_WARN; edge = C_WARN_EDGE; dot = C_WARN_DOT; title = L"Update needed";
-                        wcscpy(sub, L"This version needs to rebuild the game code from your APK (about half a minute)."); }
-    else if (inst) { bg = C_OK; edge = C_OK_EDGE; dot = C_OK_DOT; title = L"Ready to play"; swprintf(sub, 700, L"%ls", game_dir); }
-    else { title = L"Not installed"; wcscpy(sub, L"Choose your Bean Dreams APK. The game code is translated and compiled on this PC."); }
-    int ch = S_(installing ? 82 : 62);
+    const char *title;
+    char sub[700];
+    if (busy) { title = "Installing…"; snprintf(sub, sizeof sub, "%s", install_msg); dot = C_ACCENT; }
+    else if (last_error[0]) { bg = C_ERR; edge = C_ERR_EDGE; dot = C_ERR_DOT; title = "Installation failed"; snprintf(sub, sizeof sub, "%s", last_error); }
+    else if (rebuild) { bg = C_WARN; edge = C_WARN_EDGE; dot = C_WARN_DOT; title = "Update needed";
+                        snprintf(sub, sizeof sub, "This version needs to rebuild the game code from your APK (about half a minute)."); }
+    else if (inst) { bg = C_OK; edge = C_OK_EDGE; dot = C_OK_DOT; title = "Ready to play"; snprintf(sub, sizeof sub, "%s", os_game_dir()); }
+    else { title = "Not installed"; snprintf(sub, sizeof sub, "Choose your Bean Dreams APK. The game code is translated and compiled on this computer."); }
+    int ch = S_(busy ? 82 : 62);
     card(x, y, w, ch, S_(7), bg, edge);
     circle(x + S_(24), y + S_(22), S_(5.5f), dot);
     text(title, f_card, C_TEXT, x + S_(44), y + S_(9), w - S_(60), S_(24), DT_SINGLELINE | DT_VCENTER);
     text(sub, f_small, 0xD6D6DC, x + S_(44), y + S_(32), w - S_(60), S_(20), DT_SINGLELINE | DT_PATH_ELLIPSIS);
-    if (installing) {
+    if (busy) {
         int bx = x + S_(44), bw = w - S_(64), by = y + S_(60);
         rrect(bx, by, bw, S_(8), S_(4), 0x3E3E48, 1);
         rrect(bx, by, bw * install_pct / 100 > S_(8) ? bw * install_pct / 100 : S_(8), S_(8), S_(4), C_ACCENT, 1);
     }
     y += ch + S_(16);
 
-    const wchar_t *bl = rebuild ? L"Rebuild" : inst ? L"Reinstall from APK\x2026" : L"Choose APK\x2026";
-    button(H_INSTALL, bl, x, y, S_(230), S_(32), !installing, !inst && !installing);
-    text(L"Your own Bean Dreams APK (version 4.8 for Android), or drop it on this window.", f_small, C_DIM,
+    const char *bl = rebuild ? "Rebuild" : inst ? "Reinstall from APK…" : "Choose APK…";
+    button(H_INSTALL, bl, x, y, S_(230), S_(32), !busy, !inst && !busy);
+    text("Your own Bean Dreams APK (version 4.8 for Android), or drop it on this window.", f_small, C_DIM,
          x + S_(246), y, w - S_(246), S_(32), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     y += S_(44);
-    button(H_SHORTCUT, L"Create desktop shortcut", x, y, S_(230), S_(32), inst && !installing, 0);
-    text(L"Opens this launcher, with the game's own icon.", f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32),
+#ifdef _WIN32
+    button(H_SHORTCUT, "Create desktop shortcut", x, y, S_(230), S_(32), inst && !busy, 0);
+    text("Opens this launcher, with the game's own icon.", f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32),
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+#endif
     y += S_(56);
 
     if (inst) {
-        char game[128];
+        char game[128], line[300];
         read_install_info(game, sizeof game);
-        wchar_t g[160], line[300];
-        MultiByteToWideChar(CP_UTF8, 0, *game ? game : "Bean Dreams", -1, g, 160);
-        swprintf(line, 300, L"%ls   \x00b7   translated to x86-64 on this PC", g);
+        snprintf(line, sizeof line, "%s   ·   translated and compiled on this computer", *game ? game : "Bean Dreams");
         text(line, f_small, C_FAINT, x, y, w, S_(20), DT_SINGLELINE);
     }
-    if (upd.state == RT_UPDATE_AVAILABLE || updating) {   /* update card at the bottom of the page */
+    if (upd.state == RT_UPDATE_AVAILABLE || SDL_GetAtomicInt(&updating)) {   /* update card at the bottom of the page */
         int ch2 = S_(62), cy = bb_h - S_(56) - ch2;
         card(x, cy, w, ch2, S_(7), 0x22303A, 0x3C6E8F);
         circle(x + S_(24), cy + S_(22), S_(5.5f), 0x6FC3F7);
-        wchar_t t[160], st[200];
-        swprintf(t, 160, L"Update available: %hs", upd.latest);
-        update_status(st, 200);
+        char t[160], st[200];
+        snprintf(t, sizeof t, "Update available: %s", upd.latest);
+        update_status(st, sizeof st);
         text(t, f_card, C_TEXT, x + S_(44), cy + S_(9), w - S_(220), S_(24), DT_SINGLELINE | DT_VCENTER);
         text(st, f_small, 0xD6D6DC, x + S_(44), cy + S_(32), w - S_(220), S_(20), DT_SINGLELINE | DT_END_ELLIPSIS);
-        if (updating) {
+        if (SDL_GetAtomicInt(&updating)) {
             int bx = x + w - S_(170), bw = S_(150), by = cy + S_(27);
             rrect(bx, by, bw, S_(8), S_(4), 0x3E3E48, 1);
             rrect(bx, by, bw * update_pct / 100 > S_(8) ? bw * update_pct / 100 : S_(8), S_(8), S_(4), 0x6FC3F7, 1);
         } else {
-            button(H_UPDATE, L"Update now", x + w - S_(160), cy + S_(15), S_(140), S_(32), !installing, 1);
+            button(H_UPDATE, "Update now", x + w - S_(160), cy + S_(15), S_(140), S_(32), !busy, 1);
         }
     }
 }
 
 static void page_display(void) {
-    heading(L"Display");
+    heading("Display");
     int y = S_(BANNER_H + 60), step = S_(52);
-    setting_drop(D_SIZE, L"Window size", L"Size of the game window", y, 1); y += step;
-    setting_toggle(T_FULL, L"Fullscreen", L"F11 or Alt+Enter switches while playing", y); y += step;
-    setting_toggle(T_EXCL, L"Exclusive fullscreen", L"Switches the display mode, not borderless", y); y += step;
-    setting_toggle(T_VSYNC, L"Vertical sync", L"Matches your display's refresh rate", y); y += step + S_(8);
-    note(L"The game's logic always runs at 60 updates per second, as on the phone. Wide screens up to 21:9 show more of "
-         L"each level; wider ones are pillarboxed.", y);
+    setting_drop(D_SIZE, "Window size", "Size of the game window", y, 1); y += step;
+    setting_toggle(T_FULL, "Fullscreen", "F11 or Alt+Enter switches while playing", y); y += step;
+    setting_toggle(T_EXCL, "Exclusive fullscreen", "Switches the display mode, not borderless", y); y += step;
+    setting_toggle(T_VSYNC, "Vertical sync", "Matches your display's refresh rate", y); y += step + S_(8);
+    note("The game's logic always runs at 60 updates per second, as on the phone. Wide screens up to 21:9 show more of "
+         "each level; wider ones are pillarboxed.", y);
 }
 
 static void page_graphics(void) {
-    heading(L"Graphics");
+    heading("Graphics");
     int y = S_(BANNER_H + 60), step = S_(52);
-    setting_drop(D_RENDERER, L"Renderer", L"Automatic tries the driver first, then ANGLE", y, 1); y += step;
-    setting_drop(D_MSAA, L"Anti-aliasing", L"Smooths edges (at 100% render scale)", y, opt.render_scale == 100); y += step;
-    setting_drop(D_SCALE, L"Render scale", L"Resolution the game renders at", y, 1); y += step;
-    setting_drop(D_FILTER, L"Scaling filter", L"Crisp pixels keeps pixel art sharp", y, opt.render_scale != 100); y += step + S_(8);
-    note(L"Anti-aliasing applies at 100% render scale; the scaling filter applies at any other scale.", y);
+    setting_drop(D_RENDERER, "Renderer", "Automatic tries the driver first, then ANGLE", y, 1); y += step;
+    setting_drop(D_MSAA, "Anti-aliasing", "Smooths edges (at 100% render scale)", y, opt.render_scale == 100); y += step;
+    setting_drop(D_SCALE, "Render scale", "Resolution the game renders at", y, 1); y += step;
+    setting_drop(D_FILTER, "Scaling filter", "Crisp pixels keeps pixel art sharp", y, opt.render_scale != 100); y += step + S_(8);
+    note("Anti-aliasing applies at 100% render scale; the scaling filter applies at any other scale.", y);
 }
 
 static void page_gameplay(void) {
-    heading(L"Gameplay");
+    heading("Gameplay");
     int x = content_x(), y = S_(BANNER_H + 60), step = S_(52);
-    label_row(L"Volume", L"Music and sound effects", y);
+    label_row("Volume", "Music and sound effects", y);
     int sx = x + S_(300), sw = S_(240), sy = y + S_(14);
     rrect(sx, sy - S_(2), sw, S_(6), S_(3), 0x3E3E48, 1);
     rrect(sx, sy - S_(2), sw * opt.volume / 100, S_(6), S_(3), C_ACCENT, 1);
     circle(sx + sw * opt.volume / 100, sy + S_(1), S_(9), hover == H_SLIDER || slider_drag ? 0xFFFFFF : 0xE6E6EA);
     hit(sx - S_(10), sy - S_(12), sw + S_(20), S_(26), H_SLIDER);
-    wchar_t v[16];
-    swprintf(v, 16, L"%d%%", opt.volume);
+    char v[16];
+    snprintf(v, sizeof v, "%d%%", opt.volume);
     text(v, f_body, C_TEXT, sx + sw + S_(18), y, S_(60), S_(26), DT_SINGLELINE | DT_VCENTER);
     y += step;
-    setting_toggle(T_TIMER, L"Speedrun timer", L"Level times in game time; F3 while playing", y); y += step;
-    setting_toggle(T_TOASTS, L"Achievement pop-ups", L"Shown in a corner when you earn one", y); y += step;
-    setting_toggle(T_CURSOR, L"Hide the mouse cursor", L"While playing; it comes back when moved", y); y += step;
-    setting_drop(D_BACKUPS, L"Save backups", L"Copied each time you start the game", y, 1); y += step;
-    label_row(L"Discord \"Now playing\"", L"Your Discord application ID (optional)", y);
+    setting_toggle(T_TIMER, "Speedrun timer", "Level times in game time; F3 while playing", y); y += step;
+    setting_toggle(T_TOASTS, "Achievement pop-ups", "Shown in a corner when you earn one", y); y += step;
+    setting_toggle(T_CURSOR, "Hide the mouse cursor", "While playing; it comes back when moved", y); y += step;
+    setting_drop(D_BACKUPS, "Save backups", "Copied each time you start the game", y, 1); y += step;
+    label_row("Discord \"Now playing\"", "Your Discord application ID (optional)", y);
+    /* a text field of its own: SDL text input, Backspace, Ctrl+V */
     int ex = x + S_(300), ew = S_(300), eh = S_(32);
-    card(ex, y, ew, eh, S_(5), C_PANEL, GetFocus() == discord_edit ? C_ACCENT : C_BORDER);
-    SetWindowPos(discord_edit, NULL, ex + S_(10), y + S_(7), ew - S_(20), eh - S_(13), SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    card(ex, y, ew, eh, S_(5), C_PANEL, edit_focus ? C_ACCENT : hover == H_EDIT ? 0x55555F : C_BORDER);
+    if (opt.discord_id[0]) text(opt.discord_id, f_body, C_TEXT, ex + S_(10), y, ew - S_(20), eh, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    else if (!edit_focus) text("Not set", f_body, C_FAINT, ex + S_(10), y, ew - S_(20), eh, DT_SINGLELINE | DT_VCENTER);
+    if (edit_focus) {
+        int cx = ex + S_(10) + text_width(opt.discord_id, f_body) + S_(1);
+        fill(cx, y + S_(8), S_(1) < 1 ? 1 : S_(1), eh - S_(16), C_TEXT);
+    }
+    hit(ex, y, ew, eh, H_EDIT);
 }
 
 static const char *pad_display(const char *n) {
@@ -791,44 +846,41 @@ static const char *pad_display(const char *n) {
 }
 
 static void page_controls(void) {
-    heading(L"Controls");
+    heading("Controls");
     int x = content_x(), w = content_w(), y = S_(BANNER_H + 56);
     int c0 = S_(250), cw = (w - c0) / 3;
-    const wchar_t *cols[] = {L"Key", L"Key 2", L"Controller"};
-    text(L"Action", f_key, C_FAINT, x, y, c0, S_(20), DT_SINGLELINE);
+    const char *cols[] = {"Key", "Key 2", "Controller"};
+    text("Action", f_key, C_FAINT, x, y, c0, S_(20), DT_SINGLELINE);
     for (int c = 0; c < 3; c++) text(cols[c], f_key, C_FAINT, x + c0 + c * cw + S_(6), y, cw, S_(20), DT_SINGLELINE);
     y += S_(24);
     for (int a = 0; a < ACT_COUNT; a++) {
         int rh = S_(30);
         if (a & 1) rrect(x - S_(8), y, w + S_(8), rh, S_(5), 0x222228, 1);
-        wchar_t lw[96];
-        MultiByteToWideChar(CP_UTF8, 0, rt_actions[a].label, -1, lw, 96);
-        text(lw, f_body, C_TEXT, x, y, c0, rh, DT_SINGLELINE | DT_VCENTER);
+        text(rt_actions[a].label, f_body, C_TEXT, x, y, c0, rh, DT_SINGLELINE | DT_VCENTER);
         for (int c = 0; c < 3; c++) {
             const char *v = c == 0 ? opt.key1[a] : c == 1 ? opt.key2[a] : opt.pad[a];
             int id = H_CELL + a * 3 + c, cx = x + c0 + c * cw, cy = y + S_(4);
             if (c == 2 && a <= ACT_BACK) {   /* the game's own controller layout: fixed */
-                static const wchar_t *fixed[] = {L"D-pad / stick \x2190", L"D-pad / stick \x2192", L"A", L"B"};
+                static const char *fixed[] = {"D-pad / stick ←", "D-pad / stick →", "A", "B"};
                 text(fixed[a], f_btn, C_DIM, cx, cy, cw - S_(10), rh - S_(8), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 continue;
             }
             int cap = capturing == a && capture_col == c;
             card(cx, cy, cw - S_(10), rh - S_(8), S_(5), cap ? C_ACCENT_LO : hover == id ? C_PANEL_HI : C_PANEL, cap ? C_ACCENT : C_BORDER);
-            wchar_t s[64];
-            if (cap) wcscpy(s, c == 2 ? L"Press a button\x2026" : L"Press a key\x2026");
-            else MultiByteToWideChar(CP_UTF8, 0, *v ? (c == 2 ? pad_display(v) : v) : "\xe2\x80\x94", -1, s, 64);
+            const char *s = cap ? (c == 2 ? "Press a button…" : "Press a key…")
+                                : *v ? (c == 2 ? pad_display(v) : v) : "—";
             text(s, f_btn, cap ? 0xFFFFFF : *v ? C_TEXT : C_FAINT, cx, cy, cw - S_(10), rh - S_(8), DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             hit(cx, cy, cw - S_(10), rh - S_(8), id);
         }
         y += rh;
     }
     y += S_(10);
-    button(H_DEFAULTS, L"Reset to defaults", x, y, S_(160), S_(30), 1, 0);
-    text(L"Controller rumble", f_body, C_TEXT, x + S_(250), y, S_(170), S_(30), DT_SINGLELINE | DT_VCENTER);
+    button(H_DEFAULTS, "Reset to defaults", x, y, S_(160), S_(30), 1, 0);
+    text("Controller rumble", f_body, C_TEXT, x + S_(250), y, S_(170), S_(30), DT_SINGLELINE | DT_VCENTER);
     toggle(T_RUMBLE, x + S_(410), y + S_(3));
     y += S_(40);
-    note(L"Click a box, then press a key or button (right-click clears, Esc cancels). Controllers: d-pad or stick "
-         L"to move and pick levels, A select, B back, Start pause; zoomed out, either stick pans the map.", y);
+    note("Click a box, then press a key or button (right-click clears, Esc cancels). Controllers: d-pad or stick "
+         "to move and pick levels, A select, B back, Start pause; zoomed out, either stick pans the map.", y);
 }
 
 static void saves_reload(void) {
@@ -837,14 +889,14 @@ static void saves_reload(void) {
 }
 
 static void page_saves(void) {
-    heading(L"Saves");
+    heading("Saves");
     int x = content_x(), w = content_w(), y = S_(BANNER_H + 54);
-    note(L"A backup of your save is made each time you start the game, if it changed (how many are kept is under Gameplay). "
-         L"Restoring one first backs up your current save.", y);
+    note("A backup of your save is made each time you start the game, if it changed (how many are kept is under Gameplay). "
+         "Restoring one first backs up your current save.", y);
     y += S_(42);
     int rh = S_(30), rows = 7, lh = rows * rh;
     card(x, y, w, lh + S_(2), S_(6), 0x202026, C_BORDER);
-    if (!saves_count) text(L"No backups yet.", f_body, C_FAINT, x, y, w, lh, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (!saves_count) text("No backups yet.", f_body, C_FAINT, x, y, w, lh, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     if (saves_scroll > saves_count - rows) saves_scroll = saves_count - rows;
     if (saves_scroll < 0) saves_scroll = 0;
     for (int i = 0; i < rows && saves_scroll + i < saves_count; i++) {
@@ -852,24 +904,23 @@ static void page_saves(void) {
         if (k == saves_sel) rrect(x + S_(4), ry + S_(2), w - S_(8), rh - S_(4), S_(4), C_ACCENT_LO, 1);
         else if (hover == id) rrect(x + S_(4), ry + S_(2), w - S_(8), rh - S_(4), S_(4), C_PANEL_HI, 1);
         text(saves_names[k], f_body, C_TEXT, x + S_(16), ry, w - S_(32), rh, DT_SINGLELINE | DT_VCENTER);
-        if (k == 0) text(L"newest", f_small, k == saves_sel ? 0xDDEEDD : C_FAINT, x, ry, w - S_(16), rh, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+        if (k == 0) text("newest", f_small, k == saves_sel ? 0xDDEEDD : C_FAINT, x, ry, w - S_(16), rh, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
         hit(x, ry, w, rh, id);
     }
     y += lh + S_(14);
-    button(H_RESTORE, L"Restore", x, y, S_(130), S_(32), saves_sel >= 0, 0);
-    button(H_BACKUP, L"Back up now", x + S_(140), y, S_(130), S_(32), rt_game_installed(), 0);
-    button(H_FOLDER, L"Open folder", x + S_(280), y, S_(130), S_(32), 1, 0);
+    button(H_RESTORE, "Restore", x, y, S_(130), S_(32), saves_sel >= 0, 0);
+    button(H_BACKUP, "Back up now", x + S_(140), y, S_(130), S_(32), rt_game_installed(), 0);
+    button(H_FOLDER, "Open folder", x + S_(280), y, S_(130), S_(32), 1, 0);
 }
 
-/* All of the game's achievements, earned ones (from game\achievements.txt) first, with their dates. */
+/* All of the game's achievements, earned ones (from game/achievements.txt) first, with their dates. */
 static void page_achievements(void) {
     int x = content_x(), w = content_w(), y = S_(BANNER_H + 54);
     int total;
     const RtAchievement *all = rt_achievements(&total);
     char earned_date[64][24] = {{0}};
-    wchar_t path[MAX_PATH];
-    swprintf(path, MAX_PATH, L"%ls\\achievements.txt", game_dir);
-    FILE *f = _wfopen(path, L"rb");
+    char path[OS_PATH];
+    FILE *f = os_fopen(game_path(path, "achievements.txt"), "rb");
     if (f) {
         char ln[256];
         while (fgets(ln, sizeof ln, f)) {
@@ -877,11 +928,8 @@ static void page_achievements(void) {
             char *sp = strstr(ln, "  ");
             if (!sp) continue;
             for (int k = 0; k < total && k < 64; k++)
-                if (!strcmp(sp + 2, all[k].id) && !earned_date[k][0]) {
-                    size_t dl = (size_t)(sp - ln) < sizeof earned_date[k] - 1 ? (size_t)(sp - ln) : sizeof earned_date[k] - 1;
-                    memcpy(earned_date[k], ln, dl);
-                    earned_date[k][dl] = 0;
-                }
+                if (!strcmp(sp + 2, all[k].id) && !earned_date[k][0])
+                    snprintf(earned_date[k], sizeof earned_date[k], "%.*s", (int)(sp - ln), ln);
         }
         fclose(f);
     }
@@ -889,13 +937,13 @@ static void page_achievements(void) {
     for (int k = 0; k < total && k < 64; k++) if (earned_date[k][0]) { order[n++] = k; got++; }
     for (int k = 0; k < total && k < 64; k++) if (!earned_date[k][0]) order[n++] = k;
 
-    heading(L"Achievements");
-    wchar_t head[64];
-    swprintf(head, 64, L"%d of %d earned", got, total);
+    heading("Achievements");
+    char head[64];
+    snprintf(head, sizeof head, "%d of %d earned", got, total);
     text(head, f_body, C_DIM, x, S_(BANNER_H + 14), w, S_(32), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
     rrect(x, y + S_(4), w, S_(6), S_(3), 0x34343C, 1);
     if (got) rrect(x, y + S_(4), w * got / total < S_(6) ? S_(6) : w * got / total, S_(6), S_(3), C_ACCENT, 1);
-    text(L"Earned in this port as the game awards them. Ones earned on your phone stayed with Google Play.",
+    text("Earned in this port as the game awards them. Ones earned on your phone stayed with Google Play.",
          f_small, C_DIM, x, y + S_(16), w, S_(20), DT_SINGLELINE | DT_END_ELLIPSIS);
     y += S_(44);
     int rh = S_(48), rows = 6, lh = rows * rh;
@@ -907,23 +955,16 @@ static void page_achievements(void) {
         if (i) fill(x + S_(12), ry, w - S_(24), 1, 0x2C2C34);
         if (on) {
             circle(x + S_(26), ry + rh / 2, S_(11), C_ACCENT);
-            text(L"\x2713", f_btn, 0xFFFFFF, x + S_(15), ry, S_(22), rh, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            text("✓", f_btn, 0xFFFFFF, x + S_(15), ry, S_(22), rh, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else {
             circle(x + S_(26), ry + rh / 2, S_(11), 0x34343C);
             circle(x + S_(26), ry + rh / 2, S_(4), 0x55555F);
         }
-        wchar_t name[96], desc[160], dw[32];
-        MultiByteToWideChar(CP_UTF8, 0, all[k].title, -1, name, 96);
-        MultiByteToWideChar(CP_UTF8, 0, all[k].description, -1, desc, 160);
-        text(name, f_card, on ? C_TEXT : C_DIM, x + S_(48), ry + S_(5), w - S_(200), S_(22), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-        text(desc, f_small, on ? C_DIM : C_FAINT, x + S_(48), ry + S_(25), w - S_(64), S_(18), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-        if (on) {
-            MultiByteToWideChar(CP_UTF8, 0, earned_date[k], -1, dw, 32);
-            text(dw, f_small, C_FAINT, x, ry + S_(5), w - S_(16), S_(22), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
-        }
+        text(all[k].title, f_card, on ? C_TEXT : C_DIM, x + S_(48), ry + S_(5), w - S_(200), S_(22), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        text(all[k].description, f_small, on ? C_DIM : C_FAINT, x + S_(48), ry + S_(25), w - S_(64), S_(18), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        if (on) text(earned_date[k], f_small, C_FAINT, x, ry + S_(5), w - S_(16), S_(22), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
     }
-    /* scroll indicator */
-    if (n > rows) {
+    if (n > rows) {   /* scroll indicator */
         int th = lh * rows / n, ty = y + (lh - th) * ach_scroll / (n - rows);
         rrect(x + w - S_(7), ty + S_(4), S_(4), th - S_(8), S_(2), 0x4A4A54, 1);
     }
@@ -932,38 +973,40 @@ static void page_achievements(void) {
 
 static void page_about(void) {
     int x = content_x(), w = content_w(), y = S_(BANNER_H + 16);
-    text(L"Bean Dreams Recomp", f_head, C_TEXT, x, y, w, S_(32), DT_SINGLELINE | DT_VCENTER);
-    text(L"Version " BDR_VER_STRING, f_body, C_DIM, x, y, w, S_(32), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+    text("Bean Dreams Recomp", f_head, C_TEXT, x, y, w, S_(32), DT_SINGLELINE | DT_VCENTER);
+    text("Version " BDR_VER_STRING, f_body, C_DIM, x, y, w, S_(32), DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
     y += S_(42);
-    const wchar_t *about =
-        L"An unofficial Windows port of Bean Dreams for Android, made by static recompilation: the game's ARM64 code "
-        L"from your own APK is translated to C and compiled for x86-64 on this PC the first time you install it. "
-        L"No game code, levels, art or sound is included with this program (only the game's icon).";
+    const char *about =
+        "An unofficial port of Bean Dreams for Android, made by static recompilation: the game's ARM64 code "
+        "from your own APK is translated to C and compiled for this computer the first time you install it. "
+        "No game code, levels, art or sound is included with this program (only the game's icon).";
     int hgt = text_height(about, f_body, w);
     text(about, f_body, C_TEXT, x, y, w, hgt, DT_WORDBREAK);
     y += hgt + S_(18);
-    button(H_OPEN_GAME, L"Game folder", x, y, S_(150), S_(32), 1, 0);
-    button(H_OPEN_SHOTS, L"Screenshots", x + S_(160), y, S_(150), S_(32), 1, 0);
-    button(H_OPEN_LOG, L"Log file", x + S_(320), y, S_(150), S_(32), 1, 0);
-    button(H_OPEN_LICENSES, L"Licenses", x + S_(480), y, S_(150), S_(32), 1, 0);
+    button(H_OPEN_GAME, "Game folder", x, y, S_(150), S_(32), 1, 0);
+    button(H_OPEN_SHOTS, "Screenshots", x + S_(160), y, S_(150), S_(32), 1, 0);
+    button(H_OPEN_LOG, "Log file", x + S_(320), y, S_(150), S_(32), 1, 0);
+    button(H_OPEN_LICENSES, "Licenses", x + S_(480), y, S_(150), S_(32), 1, 0);
     y += S_(46);
-    button(H_RETITLE, grabbing ? L"Refreshing banner\x2026" : L"Refresh banner art", x, y, S_(230), S_(32),
-           rt_game_installed() && !rt_game_needs_rebuild() && !grabbing, 0);
-    text(L"Takes the banner from the game's title screen again.", f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32),
+    int grab = SDL_GetAtomicInt(&grabbing);
+    button(H_RETITLE, grab ? "Refreshing banner…" : "Refresh banner art", x, y, S_(230), S_(32),
+           rt_game_installed() && !rt_game_needs_rebuild() && !grab, 0);
+    text("Takes the banner from the game's title screen again.", f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32),
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     y += S_(46);
     {
-        wchar_t st[200];
-        update_status(st, 200);
-        if (upd.state == RT_UPDATE_AVAILABLE || updating)
-            button(H_UPDATE, updating ? L"Updating\x2026" : L"Update now", x, y, S_(230), S_(32), !updating && !installing, 1);
+        char st[200];
+        update_status(st, sizeof st);
+        int up = SDL_GetAtomicInt(&updating), chk = SDL_GetAtomicInt(&checking);
+        if (upd.state == RT_UPDATE_AVAILABLE || up)
+            button(H_UPDATE, up ? "Updating…" : "Update now", x, y, S_(230), S_(32), !up && !SDL_GetAtomicInt(&installing), 1);
         else
-            button(H_CHECK_UPDATE, checking ? L"Checking\x2026" : L"Check for updates", x, y, S_(230), S_(32), !checking, 0);
+            button(H_CHECK_UPDATE, chk ? "Checking…" : "Check for updates", x, y, S_(230), S_(32), !chk, 0);
         text(st, f_small, C_DIM, x + S_(246), y, w - S_(246), S_(32), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
     y += S_(52);
-    note(L"Bean Dreams is \x00a9 Kumobius. This project is not affiliated with or endorsed by Kumobius. "
-         L"Built with SDL3, LLVM/Clang (llvm-mingw), Python and ANGLE.", y);
+    note("Bean Dreams is © Kumobius. This project is not affiliated with or endorsed by Kumobius. "
+         "Built with SDL3, LLVM/Clang, Python, FFmpeg, ANGLE and the Inter font.", y);
 }
 
 /* ------------------------------------------------------------ sidebar, footer, frame */
@@ -986,33 +1029,31 @@ static void draw_sidebar(void) {
         y += ih + S_(2);
     }
     /* PLAY + Save / Quit */
-    int ready = rt_game_installed() && !rt_game_needs_rebuild() && !installing;
+    int ready = rt_game_installed() && !rt_game_needs_rebuild() && !SDL_GetAtomicInt(&installing);
     int py = bb_h - S_(124), px = S_(20), pw = w - S_(40), ph = S_(58);
     Color pc = !ready ? 0x34343C : pressed == H_PLAY ? C_ACCENT_LO : hover == H_PLAY ? C_ACCENT_HI : C_ACCENT;
     if (ready) rrect(px, py + S_(3), pw, ph, S_(8), 0x000000, 0.35f);   /* shadow */
     rrect(px, py, pw, ph, S_(8), pc, 1);
     if (ready) rrect(px + S_(2), py + S_(2), pw - S_(4), ph / 2 - S_(2), S_(6), 0xFFFFFF, 0.08f);   /* sheen */
-    text(L"PLAY", f_play, ready ? 0xFFFFFF : C_FAINT, px, py, pw, ph, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    text("PLAY", f_play, ready ? 0xFFFFFF : C_FAINT, px, py, pw, ph, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     if (ready) hit(px, py, pw, ph, H_PLAY);
     int by = py + ph + S_(12), bw = (pw - S_(10)) / 2;
     int d = dirty();
     card(px, by, bw, S_(30), S_(5), hover == H_SAVE && d ? C_PANEL_HI : C_PANEL, d ? C_ACCENT : C_BORDER);
-    text(L"Save", f_btn, d ? C_TEXT : C_FAINT, px, by, bw, S_(30), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    text("Save", f_btn, d ? C_TEXT : C_FAINT, px, by, bw, S_(30), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     if (d) hit(px, by, bw, S_(30), H_SAVE);
-    button(H_QUIT, L"Quit", px + bw + S_(10), by, bw, S_(30), 1, 0);
+    button(H_QUIT, "Quit", px + bw + S_(10), by, bw, S_(30), 1, 0);
 }
 
 static void draw_footer(void) {
     int x = content_x(), y = bb_h - S_(40), h = S_(24);
-    if (flash[0] && GetTickCount64() < flash_until) {
-        wchar_t w[128];
-        MultiByteToWideChar(CP_UTF8, 0, flash, -1, w, 128);
-        int tw = text_width(w, f_btn) + S_(28);
+    if (flash[0] && SDL_GetTicks() < flash_until) {
+        int tw = text_width(flash, f_btn) + S_(28);
         rrect(x, y - S_(2), tw, h + S_(4), S_(6), C_OK, 1);
-        text(w, f_btn, C_TEXT, x, y - S_(2), tw, h + S_(4), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        text(flash, f_btn, C_TEXT, x, y - S_(2), tw, h + S_(4), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
-    const wchar_t *keys[][2] = {{L"Enter", L"Play"}, {L"Esc", L"Quit"}, {L"Ctrl+S", L"Save"}};
+    const char *keys[][2] = {{"Enter", "Play"}, {"Esc", "Quit"}, {"Ctrl+S", "Save"}};
     for (int i = 0; i < 3; i++) {
         int kw = text_width(keys[i][0], f_key) + S_(14);
         rrect(x, y, kw, h, S_(4), 0x2C2C34, 1);
@@ -1021,19 +1062,18 @@ static void draw_footer(void) {
         text(keys[i][1], f_small, C_DIM, x, y, S_(80), h, DT_SINGLELINE | DT_VCENTER);
         x += text_width(keys[i][1], f_small) + S_(22);
     }
-    text(dirty() ? L"Unsaved changes are saved when you press Play." : L"Settings are saved when you press Play.",
+    text(dirty() ? "Unsaved changes are saved when you press Play." : "Settings are saved when you press Play.",
          f_small, dirty() ? C_DIM : C_FAINT, x, y, bb_w - x - S_(24), h, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
 }
 
-static void paint(HDC dc) {
-    RECT cr;
-    GetClientRect(wnd, &cr);
-    bb_resize(cr.right, cr.bottom);
+static void paint(void) {
+    int w, h;
+    SDL_GetWindowSizeInPixels(win, &w, &h);
+    bb_resize(w, h);
     n_hits = 0;
     fill(0, 0, bb_w, bb_h, C_BG);
     draw_banner();
     draw_sidebar();
-    if (page != P_GAMEPLAY) ShowWindow(discord_edit, SW_HIDE);
     switch (page) {
     case P_PLAY: page_play(); break;
     case P_DISPLAY: page_display(); break;
@@ -1045,156 +1085,110 @@ static void paint(HDC dc) {
     case P_ABOUT: page_about(); break;
     }
     draw_footer();
-    GdiFlush();
-    BitBlt(dc, 0, 0, bb_w, bb_h, bb_dc, 0, 0, SRCCOPY);
+    draw_drop_list();
+    SDL_UpdateTexture(tex, NULL, bb, bb_w * 4);
+    SDL_RenderTexture(ren, tex, NULL, NULL);
+    SDL_RenderPresent(ren);
 }
 
 /* ------------------------------------------------------------ actions */
 
-static void open_folder(const wchar_t *path) {
-    CreateDirectoryW(path, NULL);
-    ShellExecuteW(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL);
-}
-
-static void start_install(const wchar_t *apk) {
+static void start_install(const char *apk) {
     stop_title_grab();
-    installing = 1;
+    SDL_SetAtomicInt(&installing, 1);
     last_error[0] = 0;
     install_pct = 0;
-    wcscpy(install_msg, L"Starting\x2026");
+    snprintf(install_msg, sizeof install_msg, "Starting…");
     page = P_PLAY;
     redraw();
-    CloseHandle(CreateThread(NULL, 0, install_thread, _wcsdup(apk), 0, NULL));
+    SDL_DetachThread(SDL_CreateThread(install_thread, "install", SDL_strdup(apk)));
+}
+
+static void SDLCALL file_chosen(void *userdata, const char *const *files, int filter) {
+    if (files && files[0]) post(EV_FILE_CHOSEN, 0, SDL_strdup(files[0]));
 }
 
 static void choose_apk(void) {
     if (rt_game_installed() && rt_game_needs_rebuild()) {
-        wchar_t apk[MAX_PATH];
-        swprintf(apk, MAX_PATH, L"%ls\\bean-dreams.apk", game_dir);
-        if (exists(apk)) { start_install(apk); return; }
+        char apk[OS_PATH];
+        if (os_exists(game_path(apk, "bean-dreams.apk"))) { start_install(apk); return; }
     }
-    wchar_t file[MAX_PATH] = L"";
-    OPENFILENAMEW of = {sizeof of};
-    of.hwndOwner = wnd;
-    of.lpstrFilter = L"Android package (*.apk)\0*.apk\0All files\0*.*\0";
-    of.lpstrFile = file;
-    of.nMaxFile = MAX_PATH;
-    of.lpstrTitle = L"Choose your Bean Dreams APK";
-    of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    if (GetOpenFileNameW(&of)) start_install(file);
-}
-
-static void open_dropdown(int d) {
-    RECT r = hit_rect(H_DROP + d);
-    POINT p = {r.left, r.bottom + S_(2)};
-    ClientToScreen(wnd, &p);
-    HMENU m = CreatePopupMenu();
-    int cur = drop_get(d);
-    for (int i = 0; i < drop_count(d); i++) {
-        wchar_t s[64];
-        drop_label(d, i, s);
-        AppendMenuW(m, MF_STRING | (i == cur ? MF_CHECKED : 0), (UINT_PTR)(i + 1), s);
-    }
-    int sel = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY, p.x, p.y, wnd, NULL);
-    DestroyMenu(m);
-    if (sel > 0) drop_set(d, sel - 1);
-    redraw();
+    static const SDL_DialogFileFilter filters[] = {{"Android package (*.apk)", "apk"}, {"All files", "*"}};
+    SDL_ShowOpenFileDialog(file_chosen, NULL, win, filters, 2, NULL, false);
 }
 
 static void set_volume_from_x(int mx) {
-    RECT r = hit_rect(H_SLIDER);
-    int sx = r.left + S_(10), sw = (r.right - r.left) - S_(20);
+    Hit r = hit_rect(H_SLIDER);
+    int sx = r.x0 + S_(10), sw = (r.x1 - r.x0) - S_(20);
     int v = (int)lroundf((mx - sx) * 100.0f / (sw ? sw : 1));
     opt.volume = v < 0 ? 0 : v > 100 ? 100 : v;
+    redraw();
+}
+
+static void set_edit_focus(int on) {
+    if (on == edit_focus) return;
+    edit_focus = on;
+    if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win);
     redraw();
 }
 
 static void start_capture(int a, int col) {
     capturing = a;
     capture_col = col;
-    if (col == 2) {
-        if (!sdl_pad_ready) sdl_pad_ready = SDL_Init(SDL_INIT_GAMEPAD);
-        SetTimer(wnd, 1, 30, NULL);
-    }
-    SetFocus(wnd);
+    set_edit_focus(0);
     redraw();
 }
 
 static void end_capture(void) {
     capturing = -1;
-    KillTimer(wnd, 1);
     redraw();
-}
-
-static const char *vk_to_sdl_name(UINT vk, LPARAM lp) {
-    SDL_Keycode k = SDLK_UNKNOWN;
-    int ext = (lp >> 24) & 1;
-    if (vk >= 'A' && vk <= 'Z') k = (SDL_Keycode)('a' + (vk - 'A'));
-    else if (vk >= '0' && vk <= '9') k = (SDL_Keycode)vk;
-    else if (vk >= VK_F1 && vk <= VK_F24) k = SDLK_F1 + (vk - VK_F1) <= SDLK_F12 ? SDLK_F1 + (SDL_Keycode)(vk - VK_F1)
-                                                                               : SDLK_F13 + (SDL_Keycode)(vk - VK_F13);
-    else if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) k = SDLK_KP_1 + (SDL_Keycode)(vk - VK_NUMPAD1);
-    else switch (vk) {
-        case VK_NUMPAD0: k = SDLK_KP_0; break;
-        case VK_SPACE: k = SDLK_SPACE; break;
-        case VK_RETURN: k = ext ? SDLK_KP_ENTER : SDLK_RETURN; break;
-        case VK_ESCAPE: k = SDLK_ESCAPE; break;
-        case VK_BACK: k = SDLK_BACKSPACE; break;
-        case VK_TAB: k = SDLK_TAB; break;
-        case VK_LEFT: k = SDLK_LEFT; break;
-        case VK_RIGHT: k = SDLK_RIGHT; break;
-        case VK_UP: k = SDLK_UP; break;
-        case VK_DOWN: k = SDLK_DOWN; break;
-        case VK_SHIFT: k = (MapVirtualKeyW((lp >> 16) & 0xFF, MAPVK_VSC_TO_VK_EX) == VK_RSHIFT) ? SDLK_RSHIFT : SDLK_LSHIFT; break;
-        case VK_CONTROL: k = ext ? SDLK_RCTRL : SDLK_LCTRL; break;
-        case VK_MENU: k = ext ? SDLK_RALT : SDLK_LALT; break;
-        case VK_INSERT: k = SDLK_INSERT; break;
-        case VK_DELETE: k = SDLK_DELETE; break;
-        case VK_HOME: k = SDLK_HOME; break;
-        case VK_END: k = SDLK_END; break;
-        case VK_PRIOR: k = SDLK_PAGEUP; break;
-        case VK_NEXT: k = SDLK_PAGEDOWN; break;
-        default: {
-            UINT ch = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0xFFFF;
-            if (ch >= 32 && ch < 127) k = (SDL_Keycode)(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
-        }
-    }
-    return k == SDLK_UNKNOWN ? NULL : SDL_GetKeyName(k);
 }
 
 static char *cell_value(int a, int col) { return col == 0 ? opt.key1[a] : col == 1 ? opt.key2[a] : opt.pad[a]; }
 
 static int confirm_quit(void) {
-    if (updating) { MessageBoxW(wnd, L"An update is being installed. Please wait until it finishes.", L"Bean Dreams Recomp", MB_ICONINFORMATION); return 0; }
-    if (installing && MessageBoxW(wnd, L"The game is still being installed. Quit anyway?", L"Bean Dreams Recomp",
-                                  MB_YESNO | MB_ICONQUESTION) != IDYES)
+    if (SDL_GetAtomicInt(&updating)) { inform("Bean Dreams Recomp", "An update is being installed. Please wait until it finishes.", 0); return 0; }
+    if (SDL_GetAtomicInt(&installing) && ask("Bean Dreams Recomp", "The game is still being installed. Quit anyway?", 0) != 1)
         return 0;
     if (dirty()) {
-        int r = MessageBoxW(wnd, L"Save your changes to the settings?", L"Bean Dreams Recomp", MB_YESNOCANCEL | MB_ICONQUESTION);
-        if (r == IDCANCEL) return 0;
-        if (r == IDYES) save_settings();
+        int r = ask("Bean Dreams Recomp", "Save your changes to the settings?", 1);
+        if (r < 0) return 0;
+        if (r == 1) save_settings();
     }
     return 1;
 }
 
+static void quit(void) { stop_title_grab(); running = 0; }
+
 static void play(void) {
-    if (!rt_game_installed() || rt_game_needs_rebuild() || installing || updating) return;
+    if (!rt_game_installed() || rt_game_needs_rebuild() || SDL_GetAtomicInt(&installing) || SDL_GetAtomicInt(&updating)) return;
     save_settings();
-    stop_title_grab();
     play_requested = 1;
-    DestroyWindow(wnd);
+    quit();
 }
 
 static void click(int id, int mx) {
+    if (drop_open >= 0) {   /* an open list takes the click */
+        if (id >= H_DROP_ITEM && id < H_DROP_ITEM + 64) drop_set(drop_open, id - H_DROP_ITEM);
+        drop_open = -1;
+        redraw();
+        return;
+    }
+    if (id != H_EDIT) set_edit_focus(0);
     if (id >= H_NAV && id < H_NAV + P_COUNT) { page = id - H_NAV; end_capture(); if (page == P_SAVES) saves_reload(); }
     else if (id == H_PLAY) play();
     else if (id == H_SAVE) { save_settings(); say("Settings saved"); }
-    else if (id == H_QUIT) { if (confirm_quit()) DestroyWindow(wnd); }
+    else if (id == H_QUIT) { if (confirm_quit()) quit(); }
     else if (id == H_INSTALL) choose_apk();
     else if (id == H_SHORTCUT) say(rt_make_shortcut(NULL) ? "Shortcut created on your desktop" : "The shortcut could not be created");
-    else if (id >= H_DROP && id < H_DROP + D_COUNT) open_dropdown(id - H_DROP);
+    else if (id == H_EDIT) set_edit_focus(1);
+    else if (id >= H_DROP && id < H_DROP + D_COUNT) {
+        Hit r = hit_rect(id);
+        drop_open = id - H_DROP;
+        drop_x = r.x0; drop_y = r.y0; drop_w = r.x1 - r.x0;
+    }
     else if (id >= H_TOGGLE && id < H_TOGGLE + T_COUNT) { int *p = toggle_ptr(id - H_TOGGLE); *p = !*p; }
-    else if (id == H_SLIDER) { slider_drag = 1; SetCapture(wnd); set_volume_from_x(mx); }
+    else if (id == H_SLIDER) { slider_drag = 1; set_volume_from_x(mx); }
     else if (id >= H_CELL && id < H_CELL + ACT_COUNT * 3) start_capture((id - H_CELL) / 3, (id - H_CELL) % 3);
     else if (id == H_DEFAULTS) {
         for (int a = 0; a < ACT_COUNT; a++) {
@@ -1205,24 +1199,26 @@ static void click(int id, int mx) {
     }
     else if (id >= H_LIST && id < H_LIST + 16 && page == P_SAVES) saves_sel = saves_scroll + (id - H_LIST);
     else if (id == H_RESTORE && saves_sel >= 0) {
-        wchar_t q[256];
-        swprintf(q, 256, L"Restore the backup from %ls?\n\nYour current save is backed up first.", saves_names[saves_sel]);
-        if (MessageBoxW(wnd, q, L"Saves", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+        char q[256];
+        snprintf(q, sizeof q, "Restore the backup from %s?\n\nYour current save is backed up first.", saves_names[saves_sel]);
+        if (ask("Saves", q, 0) == 1) {
             say(rt_saves_restore(saves_names[saves_sel]) ? "Backup restored" : "The backup could not be restored");
             saves_reload();
             saves_sel = -1;
         }
     }
     else if (id == H_BACKUP) { rt_saves_backup(0); saves_reload(); say("Backed up"); }
-    else if (id == H_FOLDER) { wchar_t p[MAX_PATH]; swprintf(p, MAX_PATH, L"%ls\\save-backups", game_dir); open_folder(p); }
-    else if (id == H_OPEN_GAME) open_folder(game_dir);
-    else if (id == H_OPEN_SHOTS) { wchar_t p[MAX_PATH]; swprintf(p, MAX_PATH, L"%ls\\screenshots", exe_dir); open_folder(p); }
+    else if (id == H_FOLDER) { char p[OS_PATH]; os_open_folder(game_path(p, "save-backups")); }
+    else if (id == H_OPEN_GAME) os_open_folder(os_game_dir());
+    else if (id == H_OPEN_SHOTS) { char p[OS_PATH]; os_open_folder(os_join(p, sizeof p, os_exe_dir(), "screenshots", NULL)); }
     else if (id == H_OPEN_LOG) {
-        wchar_t p[MAX_PATH];
-        swprintf(p, MAX_PATH, L"%ls\\bdr_runtime.log", game_dir);
-        if (exists(p)) ShellExecuteW(NULL, L"open", p, NULL, NULL, SW_SHOWNORMAL); else say("No log yet: it is written when you play");
+        char p[OS_PATH];
+        if (os_exists(game_path(p, "bdr_runtime.log"))) os_open_file(p); else say("No log yet: it is written when you play");
     }
-    else if (id == H_OPEN_LICENSES) { wchar_t p[MAX_PATH]; swprintf(p, MAX_PATH, L"%ls\\licenses", exe_dir); if (exists(p)) open_folder(p); else say("No licenses folder in this build"); }
+    else if (id == H_OPEN_LICENSES) {
+        char p[OS_PATH];
+        if (os_exists(os_join(p, sizeof p, os_exe_dir(), "licenses", NULL))) os_open_folder(p); else say("No licenses folder in this build");
+    }
     else if (id == H_RETITLE) start_title_grab();
     else if (id == H_UPDATE) start_update();
     else if (id == H_CHECK_UPDATE) start_update_check();
@@ -1231,259 +1227,207 @@ static void click(int id, int mx) {
 
 /* ------------------------------------------------------------ window */
 
-static void apply_dark_chrome(HWND h) {
-    /* dark title bar (Windows 10 1809+/11) and dark popup menus; both are optional niceties */
-    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    if (dwm) {
-        typedef HRESULT (WINAPI *SetAttr)(HWND, DWORD, LPCVOID, DWORD);
-        SetAttr set = (SetAttr)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
-        BOOL on = TRUE;
-        if (set && FAILED(set(h, 20, &on, sizeof on))) set(h, 19, &on, sizeof on);
-        COLORREF cap = RGB(0x1C, 0x1C, 0x21);
-        if (set) set(h, 35, &cap, sizeof cap);   /* caption colour (Windows 11) */
-    }
-    HMODULE ux = LoadLibraryW(L"uxtheme.dll");
-    if (ux) {
-        typedef int (WINAPI *SetMode)(int);
-        typedef void (WINAPI *Flush)(void);
-        SetMode mode = (SetMode)(void *)GetProcAddress(ux, MAKEINTRESOURCEA(135));   /* SetPreferredAppMode */
-        Flush flush = (Flush)(void *)GetProcAddress(ux, MAKEINTRESOURCEA(136));      /* FlushMenuThemes */
-        if (mode) mode(2);   /* force dark */
-        if (flush) flush();
-    }
-}
-
-static void on_dpi(void) {
-    K = GetDpiForWindow(wnd) / 96.0f;
+static void on_scale(void) {
+    density = SDL_GetWindowPixelDensity(win);
+    K = SDL_GetWindowDisplayScale(win);
+    if (K <= 0) K = 1;
     make_fonts();
-    if (discord_edit) SendMessageW(discord_edit, WM_SETFONT, (WPARAM)f_body, TRUE);
     if (banner) { rt_image_free(banner); banner = NULL; }
+    redraw();
 }
 
-static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(h, &ps);
-        paint(dc);
-        EndPaint(h, &ps);
-        return 0;
+static void on_key(const SDL_KeyboardEvent *k) {
+    if (capturing >= 0) {
+        if (k->key == SDLK_ESCAPE && !(k->mod & SDL_KMOD_SHIFT)) { end_capture(); return; }
+        if (capture_col == 2) return;   /* waiting for a controller button */
+        const char *name = SDL_GetKeyName(k->key);
+        if (name && *name) { snprintf(cell_value(capturing, capture_col), 32, "%s", name); end_capture(); }
+        return;
     }
-    case WM_ERASEBKGND: return 1;
-    case WM_MOUSEMOVE: {
-        int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-        if (slider_drag) { set_volume_from_x(x); return 0; }
-        int id = hit_at(x, y);
-        if (id != hover) { hover = id; redraw(); }
-        TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
-        TrackMouseEvent(&t);
-        return 0;
-    }
-    case WM_MOUSELEAVE: if (hover && !slider_drag) { hover = 0; redraw(); } return 0;
-    case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(NULL, hover ? IDC_HAND : IDC_ARROW)); return TRUE; }
-        break;
-    case WM_LBUTTONDOWN: {
-        SetFocus(h);
-        int id = hit_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        if (capturing >= 0 && !(id >= H_CELL && id < H_CELL + ACT_COUNT * 3)) end_capture();
-        if (id == H_SLIDER) { click(id, GET_X_LPARAM(lp)); return 0; }
-        pressed = id;
-        if (id) SetCapture(h);
+    if (drop_open >= 0) {
+        int n = drop_count(drop_open), cur = drop_get(drop_open);
+        if (k->key == SDLK_ESCAPE || k->key == SDLK_RETURN) drop_open = -1;
+        else if (k->key == SDLK_DOWN && cur < n - 1) drop_set(drop_open, cur + 1);
+        else if (k->key == SDLK_UP && cur > 0) drop_set(drop_open, cur - 1);
         redraw();
-        return 0;
+        return;
     }
-    case WM_LBUTTONUP: {
-        if (slider_drag) { slider_drag = 0; ReleaseCapture(); redraw(); return 0; }
-        int id = hit_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        int was = pressed;
-        pressed = 0;
-        ReleaseCapture();
-        if (id && id == was) click(id, GET_X_LPARAM(lp));
-        else redraw();
-        return 0;
-    }
-    case WM_LBUTTONDBLCLK: {
-        int id = hit_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        if (id >= H_LIST && id < H_LIST + 16 && page == P_SAVES) { click(id, 0); click(H_RESTORE, 0); }
-        return 0;
-    }
-    case WM_RBUTTONUP: {
-        int id = hit_at(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        if (id >= H_CELL && id < H_CELL + ACT_COUNT * 3) { cell_value((id - H_CELL) / 3, (id - H_CELL) % 3)[0] = 0; end_capture(); }
-        return 0;
-    }
-    case WM_MOUSEWHEEL: {
-        int d = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1;
-        if (page == P_SAVES) saves_scroll += d;
-        else if (page == P_ACHIEVEMENTS) ach_scroll += d;
-        redraw();
-        return 0;
-    }
-    case WM_KEYDOWN:
-    case WM_SYSKEYDOWN:
-        if (capturing >= 0) {
-            if (wp == VK_ESCAPE && !(GetKeyState(VK_SHIFT) & 0x8000)) { end_capture(); return 0; }
-            if (capture_col == 2) return 0;   /* waiting for a controller button */
-            const char *name = vk_to_sdl_name((UINT)wp, lp);
-            if (name && *name) { snprintf(cell_value(capturing, capture_col), 32, "%s", name); end_capture(); }
-            return 0;
-        }
-        if (msg == WM_SYSKEYDOWN) break;
-        if (wp == VK_RETURN) play();
-        else if (wp == VK_ESCAPE) { if (confirm_quit()) DestroyWindow(h); }
-        else if (wp == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) { save_settings(); say("Settings saved"); }
-        else if (wp == VK_DOWN || wp == VK_UP) { page = (page + (wp == VK_DOWN ? 1 : P_COUNT - 1)) % P_COUNT; if (page == P_SAVES) saves_reload(); redraw(); }
-        return 0;
-    case WM_TIMER:
-        if (wp == 1 && capturing >= 0 && capture_col == 2) {
-            SDL_Event ev;
-            while (SDL_PollEvent(&ev)) {
-                if (ev.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(ev.gdevice.which);
-                else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                    const char *n = SDL_GetGamepadStringForButton((SDL_GamepadButton)ev.gbutton.button);
-                    if (n) { snprintf(opt.pad[capturing], 32, "%s", n); end_capture(); break; }
-                }
+    if (edit_focus) {
+        size_t n = strlen(opt.discord_id);
+        if (k->key == SDLK_BACKSPACE && n) {
+            do n--; while (n && ((unsigned char)opt.discord_id[n] & 0xC0) == 0x80);
+            opt.discord_id[n] = 0;
+        } else if (k->key == SDLK_V && (k->mod & SDL_KMOD_CTRL)) {
+            char *clip = SDL_GetClipboardText();
+            if (clip) {
+                size_t len = strlen(opt.discord_id);
+                for (const char *c = clip; *c && len < sizeof opt.discord_id - 1; c++)
+                    if (*c != '\r' && *c != '\n' && *c != ' ') opt.discord_id[len++] = *c;
+                opt.discord_id[len] = 0;
+                SDL_free(clip);
             }
-        } else if (wp == 2) { KillTimer(h, 2); redraw(); }
-        return 0;
-    case WM_COMMAND:
-        if ((HWND)lp == discord_edit && HIWORD(wp) == EN_CHANGE) {
-            wchar_t w[64];
-            GetWindowTextW(discord_edit, w, 64);
-            WideCharToMultiByte(CP_UTF8, 0, w, -1, opt.discord_id, sizeof opt.discord_id, NULL, NULL);
-            redraw();
-        } else if ((HWND)lp == discord_edit && (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS)) {
-            redraw();
-        }
-        return 0;
-    case WM_CTLCOLOREDIT: {
-        HDC dc = (HDC)wp;
-        SetTextColor(dc, RGB(0xED, 0xED, 0xF0));
-        SetBkColor(dc, RGB(0x26, 0x26, 0x2D));
-        return (LRESULT)edit_brush;
-    }
-    case WM_DROPFILES: {
-        wchar_t f[MAX_PATH];
-        if (DragQueryFileW((HDROP)wp, 0, f, MAX_PATH) && !installing) start_install(f);
-        DragFinish((HDROP)wp);
-        return 0;
-    }
-    case WM_APP_PROGRESS: {
-        wchar_t *m = (wchar_t *)lp;
-        install_pct = (int)wp;
-        wcsncpy(install_msg, m, 511);
-        free(m);
+        } else if (k->key == SDLK_RETURN || k->key == SDLK_ESCAPE || k->key == SDLK_TAB) set_edit_focus(0);
         redraw();
-        return 0;
+        return;
     }
-    case WM_APP_FINISHED:
-        installing = 0;
+    if (k->key == SDLK_RETURN && !(k->mod & SDL_KMOD_ALT)) play();
+    else if (k->key == SDLK_ESCAPE) { if (confirm_quit()) quit(); }
+    else if (k->key == SDLK_S && (k->mod & SDL_KMOD_CTRL)) { save_settings(); say("Settings saved"); }
+    else if (k->key == SDLK_DOWN || k->key == SDLK_UP) {
+        page = (page + (k->key == SDLK_DOWN ? 1 : P_COUNT - 1)) % P_COUNT;
+        if (page == P_SAVES) saves_reload();
+        redraw();
+    }
+}
+
+static void on_user_event(const SDL_UserEvent *u) {
+    switch (u->type - ev_base) {
+    case EV_PROGRESS:
+        install_pct = u->code;
+        snprintf(install_msg, sizeof install_msg, "%s", (const char *)u->data1);
+        SDL_free(u->data1);
+        break;
+    case EV_INSTALL_DONE:
+        SDL_SetAtomicInt(&installing, 0);
         /* remember the last install error until an install succeeds */
-        WritePrivateProfileStringW(L"launcher", L"last_error", wp ? last_error : NULL, settings_path);
-        if (!wp) {
-            wchar_t p[MAX_PATH];
-            swprintf(p, MAX_PATH, L"%ls\\icon.png", game_dir); DeleteFileW(p);    /* a new APK: new icon, new art */
-            swprintf(p, MAX_PATH, L"%ls\\icon.ico", game_dir); DeleteFileW(p);
+        rt_settings_set_string("launcher", "last_error", u->code ? last_error : NULL);
+        if (!u->code) {
+            char p[OS_PATH];
+            os_remove(game_path(p, "icon.png"));    /* a new APK: new icon, new art */
             rt_game_icon_extract();
             load_icon();
             start_title_grab();
+        } else {
+            inform("Installation failed", last_error, 1);
         }
-        redraw();
-        if (wp) MessageBoxW(h, last_error, L"Installation failed", MB_ICONERROR);
-        return 0;
-    case WM_APP_UPDATE:
-        if (wp == 1) update_pct = (int)lp;
-        else if (wp == 2) {
-            updating = 0;
-            if (lp) {   /* restart into the new version */
-                wchar_t exe[MAX_PATH];
-                GetModuleFileNameW(NULL, exe, MAX_PATH);
-                STARTUPINFOW si = {sizeof si};
-                PROCESS_INFORMATION pi;
-                if (CreateProcessW(exe, NULL, NULL, NULL, FALSE, 0, NULL, exe_dir, &si, &pi)) {
-                    CloseHandle(pi.hThread);
-                    CloseHandle(pi.hProcess);
-                }
-                DestroyWindow(h);
-                return 0;
-            }
-            wchar_t m[300];
-            MultiByteToWideChar(CP_UTF8, 0, update_err[0] ? update_err : "The update failed.", -1, m, 300);
-            MessageBoxW(h, m, L"Update failed", MB_ICONERROR);
+        break;
+    case EV_TITLE_DONE: load_title_art(); break;
+    case EV_CHECK_DONE:
+        upd = *(RtUpdate *)u->data1;
+        SDL_free(u->data1);
+        SDL_SetAtomicInt(&checking, 0);
+        break;
+    case EV_UPDATE_PROGRESS: update_pct = u->code; break;
+    case EV_UPDATE_DONE:
+        SDL_SetAtomicInt(&updating, 0);
+        if (u->code) {   /* restart into the new version */
+            const char *argv[] = {os_exe_path(), NULL};
+            os_spawn(argv, os_exe_dir());
+            quit();
+            return;
         }
-        redraw();
-        return 0;
-    case WM_APP_TITLE:
-        load_title_art();
-        redraw();
-        return 0;
-    case WM_DPICHANGED: {
-        RECT *r = (RECT *)lp;
-        on_dpi();
-        SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
-        redraw();
-        return 0;
+        inform("Update failed", update_err[0] ? update_err : "The update failed.", 1);
+        break;
+    case EV_FILE_CHOSEN:
+        if (!SDL_GetAtomicInt(&installing)) start_install(u->data1);
+        SDL_free(u->data1);
+        break;
     }
-    case WM_CLOSE:
-        if (confirm_quit()) DestroyWindow(h);
-        return 0;
-    case WM_DESTROY:
-        stop_title_grab();
-        PostQuitMessage(0);
-        return 0;
+    redraw();
+}
+
+static void handle(const SDL_Event *e) {
+    if (e->type >= ev_base && e->type < ev_base + 16) { on_user_event(&e->user); return; }
+    switch (e->type) {
+    case SDL_EVENT_QUIT:
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (confirm_quit()) quit();
+        break;
+    case SDL_EVENT_WINDOW_EXPOSED: redraw(); break;
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: on_scale(); break;
+    case SDL_EVENT_MOUSE_MOTION: {
+        int x = (int)(e->motion.x * density), y = (int)(e->motion.y * density);
+        if (slider_drag) { set_volume_from_x(x); break; }
+        int id = hit_at(x, y);
+        if (id == H_DROP_BACKDROP) id = 0;
+        if (id != hover) { hover = id; redraw(); }
+        static SDL_Cursor *hand, *arrow;
+        if (!hand) { hand = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER); arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT); }
+        SDL_SetCursor(hover ? hand : arrow);
+        break;
     }
-    return DefWindowProcW(h, msg, wp, lp);
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE: if (hover && !slider_drag) { hover = 0; redraw(); } break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+        int x = (int)(e->button.x * density), y = (int)(e->button.y * density);
+        int id = hit_at(x, y);
+        if (e->button.button == SDL_BUTTON_RIGHT) {
+            if (id >= H_CELL && id < H_CELL + ACT_COUNT * 3) { cell_value((id - H_CELL) / 3, (id - H_CELL) % 3)[0] = 0; end_capture(); }
+            break;
+        }
+        if (e->button.button != SDL_BUTTON_LEFT) break;
+        if (capturing >= 0 && !(id >= H_CELL && id < H_CELL + ACT_COUNT * 3)) end_capture();
+        if (e->button.clicks == 2 && id >= H_LIST && id < H_LIST + 16 && page == P_SAVES) { click(id, x); click(H_RESTORE, x); break; }
+        if (id == H_SLIDER && drop_open < 0) { click(id, x); break; }
+        pressed = id;
+        redraw();
+        break;
+    }
+    case SDL_EVENT_MOUSE_BUTTON_UP: {
+        if (e->button.button != SDL_BUTTON_LEFT) break;
+        if (slider_drag) { slider_drag = 0; redraw(); break; }
+        int x = (int)(e->button.x * density), y = (int)(e->button.y * density);
+        int id = hit_at(x, y), was = pressed;
+        pressed = 0;
+        if (id && id == was) click(id, x);
+        else if (drop_open >= 0 && !id) click(H_DROP_BACKDROP, x);
+        else redraw();
+        break;
+    }
+    case SDL_EVENT_MOUSE_WHEEL: {
+        int d = e->wheel.y > 0 ? -1 : 1;
+        if (page == P_SAVES) saves_scroll += d;
+        else if (page == P_ACHIEVEMENTS) ach_scroll += d;
+        redraw();
+        break;
+    }
+    case SDL_EVENT_KEY_DOWN: on_key(&e->key); break;
+    case SDL_EVENT_TEXT_INPUT:
+        if (edit_focus) {
+            size_t len = strlen(opt.discord_id);
+            snprintf(opt.discord_id + len, sizeof opt.discord_id - len, "%s", e->text.text);
+            redraw();
+        }
+        break;
+    case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e->gdevice.which); break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (capturing >= 0 && capture_col == 2) {
+            const char *n = SDL_GetGamepadStringForButton((SDL_GamepadButton)e->gbutton.button);
+            if (n) { snprintf(opt.pad[capturing], 32, "%s", n); end_capture(); }
+        }
+        break;
+    case SDL_EVENT_DROP_FILE:
+        if (e->drop.data && !SDL_GetAtomicInt(&installing)) start_install(e->drop.data);
+        break;
+    }
 }
 
 /* Returns 1 if the player pressed Play. */
 int rt_launcher_run(void) {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");        /* the exe's icon on Windows */
+    SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) {
+        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+        return 0;
+    }
+    ev_base = SDL_RegisterEvents(16);
     opt = opt_saved = rt_settings_load();
 
-    WNDCLASSW wc = {0};
-    wc.style = CS_DBLCLKS;
-    wc.lpfnWndProc = wndproc;
-    wc.hInstance = GetModuleHandleW(NULL);
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.hbrBackground = CreateSolidBrush(RGB(0x1C, 0x1C, 0x21));
-    wc.lpszClassName = L"BeanDreamsRecompLauncher";
-    wc.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1));
-    if (!wc.hIcon) wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
-    RegisterClassW(&wc);
-    edit_brush = CreateSolidBrush(RGB(0x26, 0x26, 0x2D));
-
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    wnd = CreateWindowW(wc.lpszClassName, L"Bean Dreams", style, CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, NULL, NULL,
-                        wc.hInstance, NULL);
-    apply_dark_chrome(wnd);
-    on_dpi();
-    UINT dpi = GetDpiForWindow(wnd);
-    RECT r = {0, 0, S_(WIN_W), S_(WIN_H)};
-    AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
-    /* centre on the monitor the window opened on */
-    MONITORINFO mi = {sizeof mi};
-    GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST), &mi);
-    int ww = r.right - r.left, wh = r.bottom - r.top;
-    SetWindowPos(wnd, NULL, mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - ww) / 2,
-                 mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - wh) / 2, ww, wh, SWP_NOZORDER);
-    DragAcceptFiles(wnd, TRUE);
-
-    discord_edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 10, 10, wnd, NULL, wc.hInstance, NULL);
-    SendMessageW(discord_edit, WM_SETFONT, (WPARAM)f_body, TRUE);
-    SendMessageW(discord_edit, EM_SETCUEBANNER, TRUE, (LPARAM)L"Not set");
-    {
-        wchar_t did[64];
-        MultiByteToWideChar(CP_UTF8, 0, opt.discord_id, -1, did, 64);
-        SetWindowTextW(discord_edit, did);
-    }
+    /* the window's size in layout units times the display's content scale */
+    SDL_DisplayID disp = SDL_GetPrimaryDisplay();
+    float cs = SDL_GetDisplayContentScale(disp);
+    if (cs <= 0) cs = 1;
+    win = SDL_CreateWindow("Bean Dreams", (int)(WIN_W * cs), (int)(WIN_H * cs), SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN);
+    if (!win) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); SDL_Quit(); return 0; }
+    ren = SDL_CreateRenderer(win, NULL);
+    os_window_dark_titlebar(win);
+    on_scale();
+    SDL_SetWindowPosition(win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 
     if (!rt_game_installed()) {
-        wchar_t prev[512];
-        GetPrivateProfileStringW(L"launcher", L"last_error", L"", prev, 512, settings_path);
-        if (prev[0]) swprintf(last_error, 512, L"The last install failed: %ls", prev);
-    } else if (rt_game_needs_rebuild()) {
-        page = P_PLAY;
+        char prev[400];
+        rt_settings_get_string("launcher", "last_error", "", prev, sizeof prev);
+        if (prev[0]) snprintf(last_error, sizeof last_error, "The last install failed: %s", prev);
     }
     load_icon();
     load_title_art();
@@ -1492,11 +1436,22 @@ int rt_launcher_run(void) {
     start_update_check();
     saves_reload();
 
-    ShowWindow(wnd, SW_SHOW);
-    MSG m;
-    while (GetMessageW(&m, NULL, 0, 0) > 0) {
-        TranslateMessage(&m);
-        DispatchMessageW(&m);
+    SDL_ShowWindow(win);
+    running = 1;
+    need_redraw = 1;
+    while (running) {
+        SDL_Event e;
+        int got = SDL_WaitEventTimeout(&e, flash[0] ? 250 : 1000);
+        if (got) {
+            handle(&e);
+            while (running && SDL_PollEvent(&e)) handle(&e);
+        }
+        if (flash[0] && SDL_GetTicks() >= flash_until) { flash[0] = 0; redraw(); }
+        if (running && need_redraw) { need_redraw = 0; paint(); }
     }
+    SDL_DestroyTexture(tex);
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
     return play_requested;
 }

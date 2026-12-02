@@ -59,6 +59,10 @@ Built on the work of:
 - [SDL3](https://www.libsdl.org/): window, input, controllers and audio output
 - [LLVM/Clang](https://llvm.org/) via [llvm-mingw](https://github.com/mstorsjo/llvm-mingw): compiles the
   translated game code on the player's PC (included in releases)
+- [FFmpeg](https://ffmpeg.org/): decodes the game's music, sounds and videos (LGPL shared libraries,
+  included in releases)
+- [Inter](https://rsms.me/inter/) font (SIL OFL) and [stb_truetype](https://github.com/nothings/stb): the
+  launcher's and overlay's text
 - [Python](https://www.python.org/): runs the translator (embeddable build included in releases)
 - [ANGLE](https://chromium.googlesource.com/angle/angle): OpenGL ES on Direct3D 11 for drivers without
   OpenGL ES (included in releases)

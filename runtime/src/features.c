@@ -1,17 +1,13 @@
 /* Extras on top of the game: speedrun timer, achievement log + pop-ups, PNG screenshots,
  * controller rumble and Discord presence updates. Game events come from entry hooks the
  * translator inserts into specific game functions (see ENTRY_HOOKS in recomp/emitter.py). */
-#define COBJMACROS
-#define WINVER 0x0A00
-#define _WIN32_WINNT 0x0A00
 #include "rt.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
-#include <wincodec.h>
+#include "os.h"
 #include <SDL3/SDL.h>
 
 SDL_Gamepad *rt_active_pad;      /* set by the input code in main.c */
@@ -33,9 +29,9 @@ static LevelInfo *levels;
 static int n_levels;
 
 static void load_levels(void) {
-    wchar_t p[MAX_PATH];
-    swprintf(p, MAX_PATH, L"%ls\\levels.tsv", rt_game_dir());
-    FILE *f = _wfopen(p, L"rb");
+    char p[OS_PATH];
+    os_join(p, sizeof p, os_game_dir(), "levels.tsv", NULL);
+    FILE *f = os_fopen(p, "rb");
     if (!f) return;
     char line[512];
     int cap = 256;
@@ -147,20 +143,20 @@ const char *rt_achievement_title(const char *id) {
 
 static void record_achievement(const char *id) {
     if (!*id) return;
-    wchar_t p[MAX_PATH];
-    swprintf(p, MAX_PATH, L"%ls\\achievements.txt", rt_game_dir());
+    char p[OS_PATH];
+    os_join(p, sizeof p, os_game_dir(), "achievements.txt", NULL);
     /* already logged? */
-    FILE *f = _wfopen(p, L"rb");
+    FILE *f = os_fopen(p, "rb");
     if (f) {
         char line[512];
         while (fgets(line, sizeof line, f)) if (strstr(line, id)) { fclose(f); return; }
         fclose(f);
     }
-    f = _wfopen(p, L"ab");
+    f = os_fopen(p, "ab");
     if (f) {
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        fprintf(f, "%04d-%02d-%02d %02d:%02d  %s\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, id);
+        int y, mo, d, h, mi;
+        os_local_time(&y, &mo, &d, &h, &mi, NULL, NULL);
+        fprintf(f, "%04d-%02d-%02d %02d:%02d  %s\r\n", y, mo, d, h, mi, id);
         fclose(f);
     }
     rt_log("achievement: %s", id);
@@ -233,7 +229,7 @@ static void on_sound(const char *name) {
     else if (!strcmp(name, "block_thud") || !strcmp(name, "bubble_pop")) SDL_RumbleGamepad(rt_active_pad, 0x2800, 0, 80);
 }
 
-/* ------------------------------------------------------------ screenshots (PNG via WIC) */
+/* ------------------------------------------------------------ screenshots (PNG) */
 
 void rt_features_screenshot(int w, int h) {
     uint8_t *px = malloc((size_t)w * h * 4), *bgra = malloc((size_t)w * h * 4);
@@ -244,40 +240,17 @@ void rt_features_screenshot(int w, int h) {
         for (int x = 0; x < w; x++) { d[x * 4] = s[x * 4 + 2]; d[x * 4 + 1] = s[x * 4 + 1]; d[x * 4 + 2] = s[x * 4]; d[x * 4 + 3] = 255; }
     }
     free(px);
-    wchar_t dir[MAX_PATH], path[MAX_PATH];
-    swprintf(dir, MAX_PATH, L"%ls\\screenshots", rt_exe_dir());
-    CreateDirectoryW(dir, NULL);
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    swprintf(path, MAX_PATH, L"%ls\\Bean Dreams %04d-%02d-%02d %02d.%02d.%02d.%03d.png", dir, t.wYear, t.wMonth, t.wDay,
-             t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
-    CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    IWICImagingFactory *fac = NULL;
-    IWICStream *stream = NULL;
-    IWICBitmapEncoder *enc = NULL;
-    IWICBitmapFrameEncode *frame = NULL;
-    int ok = 0;
-    if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac))) goto done;
-    if (FAILED(IWICImagingFactory_CreateStream(fac, &stream))) goto done;
-    if (FAILED(IWICStream_InitializeFromFilename(stream, path, GENERIC_WRITE))) goto done;
-    if (FAILED(IWICImagingFactory_CreateEncoder(fac, &GUID_ContainerFormatPng, NULL, &enc))) goto done;
-    if (FAILED(IWICBitmapEncoder_Initialize(enc, (IStream *)stream, WICBitmapEncoderNoCache))) goto done;
-    if (FAILED(IWICBitmapEncoder_CreateNewFrame(enc, &frame, NULL))) goto done;
-    IWICBitmapFrameEncode_Initialize(frame, NULL);
-    IWICBitmapFrameEncode_SetSize(frame, (UINT)w, (UINT)h);
-    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
-    IWICBitmapFrameEncode_SetPixelFormat(frame, &fmt);
-    if (FAILED(IWICBitmapFrameEncode_WritePixels(frame, (UINT)h, (UINT)w * 4, (UINT)w * h * 4, bgra))) goto done;
-    IWICBitmapFrameEncode_Commit(frame);
-    ok = SUCCEEDED(IWICBitmapEncoder_Commit(enc));
-done:
-    if (frame) IWICBitmapFrameEncode_Release(frame);
-    if (enc) IWICBitmapEncoder_Release(enc);
-    if (stream) IWICStream_Release(stream);
-    if (fac) IWICImagingFactory_Release(fac);
+    char dir[OS_PATH], name[96], path[OS_PATH];
+    os_join(dir, sizeof dir, os_exe_dir(), "screenshots", NULL);
+    os_mkdir(dir);
+    int y, mo, d, hh, mi, se, ms;
+    os_local_time(&y, &mo, &d, &hh, &mi, &se, &ms);
+    snprintf(name, sizeof name, "Bean Dreams %04d-%02d-%02d %02d.%02d.%02d.%03d.png", y, mo, d, hh, mi, se, ms);
+    os_join(path, sizeof path, dir, name, NULL);
+    int ok = rt_image_save_png(path, w, h, bgra);
     free(bgra);
     rt_features_toast(ok ? "Screenshot saved" : "Screenshot failed");
-    rt_log("screenshot %s: %ls", ok ? "saved" : "failed", path);
+    rt_log("screenshot %s: %s", ok ? "saved" : "failed", path);
 }
 
 /* ------------------------------------------------------------ frame */
@@ -360,9 +333,9 @@ void rt_features_achievements_open(void) {
     int total;
     const RtAchievement *all = rt_achievements(&total);
     memset(menu_date, 0, sizeof menu_date);
-    wchar_t p[MAX_PATH];
-    swprintf(p, MAX_PATH, L"%ls\\achievements.txt", rt_game_dir());
-    FILE *f = _wfopen(p, L"rb");
+    char p[OS_PATH];
+    os_join(p, sizeof p, os_game_dir(), "achievements.txt", NULL);
+    FILE *f = os_fopen(p, "rb");
     if (f) {
         char ln[256];
         while (fgets(ln, sizeof ln, f)) {

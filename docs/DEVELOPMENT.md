@@ -14,7 +14,7 @@ PC and stays under `build/` or the install's `game\` folder, which are git-ignor
 3. **Compile**: build the C with a bundled Clang into `bdr_game.dll`, kept on the player's PC.
 4. **Run**: the executable (which contains no game code) loads that DLL and stands in for Android:
    bionic libc shims, an OpenGL ES 2 context, and the game's Java calls (audio, video, input, files,
-   store, achievements) reimplemented on SDL3 and Media Foundation.
+   store, achievements) reimplemented on SDL3 and FFmpeg.
 
 ## Milestones
 - [x] **1. Analyzer** (`tools/analyze.py`). Findings: [milestone1-findings.md](milestone1-findings.md)
@@ -37,9 +37,9 @@ PC and stays under `build/` or the install's `game\` folder, which are git-ignor
   libc stand-ins, threads, JNI, C++ exceptions, guest setjmp/longjmp, virtual filesystem.
 - [x] **4. Graphics**: SDL3 window with a native OpenGL ES 2 context (the game's shaders are ES-only),
   ANGLE (Direct3D 11) as a fallback; 62 GL imports bound by `tools/gen_gl.py`.
-- [x] **5. Playable** ([milestone5-notes.md](milestone5-notes.md)): sound and music (Media Foundation +
+- [x] **5. Playable** ([milestone5-notes.md](milestone5-notes.md)): sound and music (now FFmpeg +
   SDL mixer), input, saves, and answers for the game's network, store and social calls.
-- [x] **6. Videos**: intro and cutscenes decoded with Media Foundation into a GL texture.
+- [x] **6. Videos**: intro and cutscenes decoded into a GL texture (now with FFmpeg, `media.c`).
 - [x] **7. Launcher and packaging**: `BeanDreamsRecomp.exe` checks the APK against the supported build,
   copies it into `game\`, translates and compiles it (~25 s on 12 cores) with a bundled Python and a
   trimmed llvm-mingw.
@@ -58,15 +58,22 @@ PC and stays under `build/` or the install's `game\` folder, which are git-ignor
   player uses a controller or keyboard, which turns on the game's focus highlight.
 - **Render target** (`main.c`): render scale and pillarboxing (wider than 2.4:1) draw the game into an
   offscreen framebuffer; the runtime binds it before every frame.
-- **Launcher** (`runtime/src/launcher.c`, `image.c`): hand-drawn Win32 window. The banner is the game's
+- **Portable layer** (`runtime/src/os.c`, `text.c`, `media.c`): paths are UTF-8 everywhere; files,
+  folders, processes, dialogs and threads go through SDL3 (`os.c`, with small `#ifdef _WIN32` parts),
+  text is the embedded Inter font drawn with stb_truetype, and audio/video decoding is FFmpeg. Only the
+  bionic libc host backends (`libc_io.c`, `libc_thread.c`) and the shortcut are still Windows-only.
+- **Launcher** (`runtime/src/launcher.c`, `image.c`): an SDL3 window drawn by hand into a pixel buffer. The banner is the game's
   own title screen, rendered by `--grab-title` in a hidden window on a copy of the save; the window and
   shortcut icon is the game's icon from the player's APK. Neither is shipped.
 - **Overlay** (`runtime/src/overlay.c`, `features.c`): speedrun timer, pop-ups and the achievements menu,
   drawn with their own GL state saved and restored around the game's.
 
 ## Building
-Needs Windows, Python 3.10+, [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) and the SDL3 mingw
-development package (both found automatically in `%LOCALAPPDATA%\Programs`).
+Needs Windows, Python 3.10+, [llvm-mingw](https://github.com/mstorsjo/llvm-mingw), the SDL3 mingw
+development package and an FFmpeg 8.1 LGPL shared build (`ffmpeg-n8.1-latest-win64-lgpl-shared-8.1` from
+[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), unpacked into
+`%LOCALAPPDATA%\Programsfmpeg-8.1-lgpl\`; or `--ffmpeg DIR` / `BDR_FFMPEG`). All are found
+automatically in `%LOCALAPPDATA%\Programs`. `.github/workflows/build.yml` does the same on GitHub Actions.
 
 ```
 python -I tools/build_runtime.py                          # -> build\runtime\BeanDreamsRecomp.exe + sdk\
@@ -114,13 +121,15 @@ python -I tools/run_test.py complete --frames 4300 --pad 1500:a --pad 2300:a:10 
 ## Updates
 `runtime/src/update.c`. The launcher asks `api.github.com/repos/Tacitts/BeanDreamsRecomp/releases/latest`
 at start-up and on its About page, compares the release tag (`v0.3.0`) with the build's version, and
-offers the release's `.zip` asset. Installing downloads it into `update\`, unpacks it with Windows'
-`tar.exe`, and copies the program's files over the install. `game\`, `bdr_settings.ini`, `screenshots\`
+offers the release's `.zip` asset. Installing downloads it into `update\` with the system's `curl`,
+unpacks it with `tar`, and copies the program's files over the install. `game\`, `bdr_settings.ini`, `screenshots\`
 and `logs\` are never touched; files in use (the exe, `SDL3.dll`) are renamed to `*.old` and removed at
 the next start. The launcher then restarts; if the new version uses a different translator version,
 the Play page asks for a rebuild.
 
-So a release needs: a tag like `v0.3.0`, the version passed to `build_runtime.py --version` and
+Pushing a tag like `v0.3.0` makes the GitHub Actions workflow build, package and publish the release
+(the repository secret `GAME_ICON_ICO_BASE64`, a base64 copy of `buildt_gen\game_icon.ico`, gives the
+exe the game's icon; without it the exe gets the bean icon). By hand, a release needs: a tag like `v0.3.0`, the version passed to `build_runtime.py --version` and
 `package.py --version`, and the package zip (one `BeanDreamsRecomp\` folder) attached as an asset.
 
 Testing: `BDR_UPDATE_API=<url>` points the check at another releases endpoint, and
@@ -131,4 +140,4 @@ Testing: `BDR_UPDATE_API=<url>` points the check at another releases endpoint, a
 python -I tools/package.py --version 0.2.0     # -> build\dist\BeanDreamsRecomp\ and a zip
 ```
 The package bundles the official embeddable Python, the parts of llvm-mingw that compiling and linking
-the game needs (found by tracing a build), SDL3 and ANGLE. It contains no game code or data.
+the game needs (found by tracing a build), SDL3, FFmpeg and ANGLE. It contains no game code or data.

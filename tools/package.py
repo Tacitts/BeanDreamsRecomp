@@ -86,6 +86,8 @@ def main() -> None:
     for dll in angle_dlls:
         if os.path.exists(os.path.join(RUNTIME, dll)):
             copy(os.path.join(RUNTIME, dll), os.path.join(out, dll))
+    for dll in ("avcodec-62.dll", "avformat-62.dll", "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"):   # FFmpeg (LGPL)
+        copy(os.path.join(RUNTIME, dll), os.path.join(out, dll))
     shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(out, "sdk"))
 
     tr = os.path.join(out, "translator")
@@ -119,6 +121,10 @@ def main() -> None:
     copy(os.path.join(mingw, "LICENSE.TXT"), os.path.join(lic, "llvm-mingw.txt"))
     copy(os.path.join(python, "LICENSE.txt"), os.path.join(lic, "python.txt"))
     copy(os.path.join(sdl, "LICENSE.txt"), os.path.join(lic, "SDL3.txt"))
+    ffmpeg = os.environ.get("BDR_FFMPEG") or (sorted(glob.glob(os.path.join(PROGRAMS, "ffmpeg-8.1-lgpl", "ffmpeg-*-shared-*"))) or [""])[-1]
+    if ffmpeg and os.path.exists(os.path.join(ffmpeg, "LICENSE.txt")):
+        copy(os.path.join(ffmpeg, "LICENSE.txt"), os.path.join(lic, "FFmpeg-LGPL.txt"))
+    copy(os.path.join(ROOT, "runtime", "res", "fonts", "OFL.txt"), os.path.join(lic, "Inter-OFL.txt"))
     msys_lic = os.path.join(PROGRAMS, "angle-msys2", "ucrt64", "share", "licenses")
     for name in ("angleproject", "libgcc", "libstdc++", "libwinpthread", "zlib"):
         d = os.path.join(msys_lic, name)
