@@ -439,7 +439,11 @@ void rt_install_crash_handler(void) { AddVectoredExceptionHandler(1, crash_handl
 #else
 #include <signal.h>
 #if (defined(__linux__) && defined(__x86_64__)) || (defined(__APPLE__) && defined(__aarch64__))
+#ifdef __APPLE__
+#include <sys/ucontext.h>   /* <ucontext.h> is the deprecated API, an error without _XOPEN_SOURCE */
+#else
 #include <ucontext.h>
+#endif
 #define HAVE_CRASH_PC 1
 #endif
 static void crash_signal(int sig, siginfo_t *info, void *uc) {
