@@ -1,4 +1,4 @@
-/* Settings shared by the launcher and the game (bdr_settings.ini next to the executable).
+/* Settings shared by the launcher and the game (bdr_settings.ini in the data folder, see os_data_dir).
  * A small INI reader/writer of its own, so the same file works on every system. */
 #include "rt.h"
 #include "os.h"
@@ -24,6 +24,12 @@ const RtActionInfo rt_actions[ACT_COUNT] = {
 };
 
 void rt_settings_path(const char *path) { snprintf(ini, sizeof ini, "%s", path); }
+
+/* bdr_settings.ini in the data folder unless rt_settings_path chose another file */
+static const char *ini_path(void) {
+    if (!ini[0]) os_join(ini, sizeof ini, os_data_dir(), "bdr_settings.ini", NULL);
+    return ini;
+}
 
 /* ------------------------------------------------------------ INI file */
 
@@ -63,7 +69,7 @@ static const char *ini_find(const char *text, const char *sec, const char *key, 
 }
 
 void rt_settings_get_string(const char *sec, const char *key, const char *def, char *out, size_t cap) {
-    char *text = os_read_file(ini, NULL);
+    char *text = os_read_file(ini_path(), NULL);
     const char *v = text ? ini_find(text, sec, key, NULL, NULL) : NULL;
     if (!v) { snprintf(out, cap, "%s", def); free(text); return; }
     size_t n = strcspn(v, "\r\n");
@@ -85,7 +91,7 @@ int rt_settings_get_int(const char *sec, const char *key, int def) {
 
 /* value NULL removes the key */
 void rt_settings_set_string(const char *sec, const char *key, const char *value) {
-    char *text = os_read_file(ini, NULL);
+    char *text = os_read_file(ini_path(), NULL);
     if (!text) text = calloc(1, 1);
     const char *ls = NULL, *sec_end = NULL;
     const char *v = ini_find(text, sec, key, &ls, &sec_end);
@@ -108,7 +114,7 @@ void rt_settings_set_string(const char *sec, const char *key, const char *value)
         size_t n = strlen(text);
         snprintf(out, cap, "%s%s[%s]\n%s=%s\n", text, n && text[n - 1] != '\n' ? "\n" : "", sec, key, value);
     }
-    os_write_file(ini, out, strlen(out));
+    os_write_file(ini_path(), out, strlen(out));
     free(out);
     free(text);
 }

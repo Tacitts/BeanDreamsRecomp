@@ -241,7 +241,7 @@ void rt_features_screenshot(int w, int h) {
     }
     free(px);
     char dir[OS_PATH], name[96], path[OS_PATH];
-    os_join(dir, sizeof dir, os_exe_dir(), "screenshots", NULL);
+    os_join(dir, sizeof dir, os_data_dir(), "screenshots", NULL);
     os_mkdir(dir);
     int y, mo, d, hh, mi, se, ms;
     os_local_time(&y, &mo, &d, &hh, &mi, &se, &ms);

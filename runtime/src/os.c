@@ -16,17 +16,29 @@
 #endif
 #endif
 
-static char exe_dir[OS_PATH], game_dir[OS_PATH];
+static char exe_dir[OS_PATH], data_dir[OS_PATH], game_dir[OS_PATH];
+
+static void strip_sep(char *p) {
+    size_t n = strlen(p);
+    while (n > 1 && (p[n - 1] == '/' || p[n - 1] == '\\')) p[--n] = 0;
+}
 
 void os_paths_init(void) {
     const char *base = SDL_GetBasePath();   /* ends with a separator */
     snprintf(exe_dir, sizeof exe_dir, "%s", base ? base : ".");
-    size_t n = strlen(exe_dir);
-    while (n > 1 && (exe_dir[n - 1] == '/' || exe_dir[n - 1] == '\\')) exe_dir[--n] = 0;
-    os_join(game_dir, sizeof game_dir, exe_dir, "game", NULL);
+    strip_sep(exe_dir);
+    snprintf(data_dir, sizeof data_dir, "%s", exe_dir);
+#ifdef __APPLE__
+    /* an .app is read-only (and may run from a randomised copy when downloaded), so the player's files
+     * live in ~/Library/Application Support/BeanDreamsRecomp */
+    char *pref = SDL_GetPrefPath(NULL, "BeanDreamsRecomp");
+    if (pref) { snprintf(data_dir, sizeof data_dir, "%s", pref); SDL_free(pref); strip_sep(data_dir); }
+#endif
+    os_join(game_dir, sizeof game_dir, data_dir, "game", NULL);
 }
 
 const char *os_exe_dir(void) { return exe_dir; }
+const char *os_data_dir(void) { return data_dir; }
 const char *os_game_dir(void) { return game_dir; }
 
 const char *os_exe_path(void) {

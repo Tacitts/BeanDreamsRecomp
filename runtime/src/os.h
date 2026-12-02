@@ -16,7 +16,10 @@
 /* where things live: the folder of the executable, and its game\ folder */
 void os_paths_init(void);
 const char *os_exe_dir(void);
-const char *os_game_dir(void);
+/* the player's files: settings, screenshots and game/. The program's folder, except on macOS
+ * (~/Library/Application Support/BeanDreamsRecomp, since an .app bundle is read-only). */
+const char *os_data_dir(void);
+const char *os_game_dir(void);   /* os_data_dir()/game */
 const char *os_exe_path(void);                      /* the running executable */
 
 /* out = a + SEP + b (+ SEP + c ...); the list ends with NULL */
