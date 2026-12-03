@@ -143,9 +143,24 @@ INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+def sign_app(app: str) -> None:
+    """Ad-hoc sign the whole bundle, inside out: the libraries in Contents/MacOS, then the app, which seals
+    Contents/Resources. Without a sealed bundle signature macOS calls a downloaded app "damaged"."""
+    main_exe = os.path.join(app, "Contents", "MacOS", NAME)
+    files = []
+    for d, _, names in os.walk(os.path.join(app, "Contents", "MacOS")):
+        files += [os.path.join(d, n) for n in names if os.path.join(d, n) != main_exe]
+    for i in range(0, len(files), 200):
+        subprocess.run(["codesign", "--force", "--sign", "-", *files[i:i + 200]], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app], check=True)
+    print(f"signed {app} ({len(files) + 1} files)")
+
+
 def package_macos(args) -> None:
-    """BeanDreamsRecomp.app with everything in Contents/MacOS (the launcher finds its tools next to itself),
-    zipped with a README. The player's files go to ~/Library/Application Support/BeanDreamsRecomp."""
+    """BeanDreamsRecomp.app: the program and its libraries in Contents/MacOS, everything else (sdk, translator,
+    icons, licences) in Contents/Resources, which is where SDL_GetBasePath points in an app bundle. Zipped
+    with a README. The player's files go to ~/Library/Application Support/BeanDreamsRecomp."""
     exe = os.path.join(RUNTIME, NAME)
     if not os.path.exists(exe):
         raise SystemExit("run tools/build_runtime.py first")
@@ -164,13 +179,14 @@ def package_macos(args) -> None:
     copy(exe, os.path.join(macos, NAME))
     for f in libs:
         copy(os.path.join(RUNTIME, f), os.path.join(macos, f))   # follows symlinks
-    shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(macos, "sdk"))
-    copy_translator(macos)
-    copy_achievement_icons(macos)
+    res = os.path.join(app, "Contents", "Resources")
+    shutil.copytree(os.path.join(RUNTIME, "sdk"), os.path.join(res, "sdk"))
+    copy_translator(res)
+    copy_achievement_icons(res)
     with open(os.path.join(app, "Contents", "Info.plist"), "w", encoding="utf-8") as fh:
         fh.write(INFO_PLIST.format(version=args.version))
 
-    lic = os.path.join(macos, "licenses")
+    lic = os.path.join(res, "licenses")
     found = {
         "SDL3.txt": glob.glob(os.path.join(args.sdl or "-", "share", "licenses", "SDL3", "LICENSE.txt")),
         "FFmpeg-LGPL.txt": glob.glob(os.path.join(args.ffmpeg or "-", "LICENSE.txt")),
@@ -185,6 +201,7 @@ def package_macos(args) -> None:
     with open(os.path.join(top, "README.txt"), "w", encoding="utf-8") as fh:
         fh.write(README_MACOS.format(version=args.version))
 
+    sign_app(app)
     report_size(top)
     if not args.no_zip:
         zpath = os.path.join(DIST, f"{NAME}-{args.version}-macos-arm64.zip")
@@ -451,8 +468,9 @@ Requirements
 
 Getting started
 1. Move BeanDreamsRecomp.app to your Applications folder (or anywhere you like).
-2. The app isn't signed by Apple, so macOS blocks it the first time. Either right-click it, choose
-   Open and confirm, or run this in Terminal once:
+2. The app isn't signed by Apple, so macOS blocks it the first time. Open it once, then go to
+   System Settings > Privacy & Security and click "Open Anyway" (on macOS 13 and 14 you can
+   also right-click the app and choose Open). Or run this in Terminal once:
        xattr -dr com.apple.quarantine /Applications/BeanDreamsRecomp.app
 3. Open the app. In the launcher, click "Choose APK..." (or drop the APK on the window) and select
    your Bean Dreams APK. The launcher translates the game's ARM64 code to C and compiles it with

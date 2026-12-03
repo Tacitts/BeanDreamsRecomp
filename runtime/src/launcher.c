@@ -117,7 +117,7 @@ static int run_script(const char *script, const char *const *args, const char *l
     os_mkdir(os_game_dir());
     const char *argv[32];
     int n = 0;
-    argv[n++] = python; argv[n++] = "-I"; argv[n++] = "-u"; argv[n++] = path;
+    argv[n++] = python; argv[n++] = "-I"; argv[n++] = "-B"; argv[n++] = "-u"; argv[n++] = path;   /* -B: no .pyc inside the app */
     for (int i = 0; args[i] && n < 31; i++) argv[n++] = args[i];
     argv[n] = NULL;
     ScriptCtx c = {os_fopen(game_path(logpath, log_name), "w"), cli};

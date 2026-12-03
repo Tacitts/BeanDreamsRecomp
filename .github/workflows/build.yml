@@ -261,6 +261,21 @@ jobs:
           D="${{ runner.temp }}/deps"
           python3 -I tools/package.py --sdl "$D/sdl3" --ffmpeg "$D/ffmpeg" --angle "${{ runner.temp }}/angle" --version ${{ steps.ver.outputs.version }}
 
+      - name: Check the app as a player gets it
+        run: |
+          set -euo pipefail
+          T="${{ runner.temp }}/unzipped"; rm -rf "$T"; mkdir -p "$T"
+          ditto -x -k build/dist/*-macos-arm64.zip "$T"
+          APP="$T/BeanDreamsRecomp/BeanDreamsRecomp.app"
+          xattr -w com.apple.quarantine "0081;00000000;Safari;" "$APP"   # as if downloaded
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          spctl --assess --type execute -vv "$APP" || true   # "rejected" is expected without an Apple ID
+          ls "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          # the bundled translator is found from inside the app (it then stops: there's no APK here)
+          out=$("$APP/Contents/MacOS/BeanDreamsRecomp" --install /nonexistent.apk 2>&1 || true)
+          echo "$out"
+          if echo "$out" | grep -q "can't open file"; then echo "::error::the app can't find its translator"; exit 1; fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: BeanDreamsRecomp-macos-arm64

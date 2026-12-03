@@ -629,10 +629,13 @@ int main(int argc, char **argv) {
             if (!use_msaa && msaa && attempt == 1) rt_log("GL: retrying without anti-aliasing");
             if (angle) {
                 SDL_SetHint(SDL_HINT_OPENGL_ES_DRIVER, "1");
-#ifdef __APPLE__   /* ANGLE (Metal) ships inside the app, next to the program */
-                char egl[OS_PATH], gles[OS_PATH];
-                SDL_SetHint(SDL_HINT_EGL_LIBRARY, os_join(egl, sizeof egl, os_exe_dir(), "libEGL.dylib", NULL));
-                SDL_SetHint(SDL_HINT_OPENGL_LIBRARY, os_join(gles, sizeof gles, os_exe_dir(), "libGLESv2.dylib", NULL));
+#ifdef __APPLE__   /* ANGLE (Metal) ships inside the app, next to the program (Contents/MacOS) */
+                char bin[OS_PATH], egl[OS_PATH], gles[OS_PATH];
+                snprintf(bin, sizeof bin, "%s", os_exe_path());
+                char *slash = strrchr(bin, '/');
+                if (slash) *slash = 0;
+                SDL_SetHint(SDL_HINT_EGL_LIBRARY, os_join(egl, sizeof egl, bin, "libEGL.dylib", NULL));
+                SDL_SetHint(SDL_HINT_OPENGL_LIBRARY, os_join(gles, sizeof gles, bin, "libGLESv2.dylib", NULL));
 #endif
             }
             SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, use_msaa ? 1 : 0);
