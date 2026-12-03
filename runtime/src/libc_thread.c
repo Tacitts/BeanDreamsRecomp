@@ -17,7 +17,19 @@
 typedef void *(*make_fn)(void);
 typedef void (*free_fn)(void *);
 
+static SDL_SpinLock lazy_lock;
+
 static void *lazy_get(uint64_t g, make_fn make, free_fn destroy) {
+    if (g & 7) {
+        /* bionic's pthread types are only 4-byte aligned, and an 8-byte atomic on an address that isn't a
+         * multiple of 8 faults on ARM64 (Apple Silicon: SIGBUS). Such objects go through one lock instead. */
+        void *cur;
+        SDL_LockSpinlock(&lazy_lock);
+        memcpy(&cur, PTR(g), sizeof cur);
+        if ((uintptr_t)cur <= 0x10000) { cur = make(); memcpy(PTR(g), &cur, sizeof cur); }
+        SDL_UnlockSpinlock(&lazy_lock);
+        return cur;
+    }
     void *volatile *slot = PTR(g);
     void *cur = *slot;
     if ((uintptr_t)cur > 0x10000) return cur;
