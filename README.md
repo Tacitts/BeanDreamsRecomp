@@ -43,7 +43,8 @@ Requirements:
   `~/Library/Application Support/BeanDreamsRecomp`.
 
 While playing: F11 or Alt+Enter toggles fullscreen, F12 takes a screenshot and F3 shows the speedrun
-timer. On the world map, Y (or Z) zooms out and back in, and View (or Tab) shows achievements.
+timer. R restarts a level, like LB or X on a controller. On the world map, Y (or Z) zooms out and back
+in, and View (or Tab) shows achievements.
 
 ## Known issues
 - Google Play features (leaderboards, cloud saves) don't work; achievements earned on a phone don't

@@ -4,16 +4,10 @@ static recompilation (no emulator).
 **You need your own copy of the game** (the Bean Dreams 4.8 APK for Android). No game code is
 included: the launcher translates the code from your APK on your own computer the first time.
 
-## What's new in 1.1.0
-- **Linux is no longer experimental**
-- Achievement pop-ups show what the achievement was for
-- No more Premium purchase prompt when you click a Premium island that isn't open yet
-- PlayStation controllers get their own button names (Cross, Circle, Options...) and a green light bar
-- Holding a controller direction keeps scrolling the achievements menu
-- The program uses the game's own icon
-
-Updating from 1.0.0 through the launcher? Press **Rebuild** on the Play page once: this version
-changes the translated game code.
+## What's new in 1.1.1
+- **Restart a level from the keyboard**: press R (rebindable on the Controls page). On a controller,
+  LB or X still restarts it.
+- macOS: fixed a crash at start on Apple Silicon, and the downloaded app no longer shows as "damaged"
 
 ## Downloads
 
