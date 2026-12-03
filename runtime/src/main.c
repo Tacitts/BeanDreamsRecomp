@@ -382,6 +382,7 @@ static void action(int a, int down) {
     case ACT_FULLSCREEN: if (down) want_fullscreen_toggle = 1; break;
     case ACT_SCREENSHOT: if (down) want_screenshot = 1; break;
     case ACT_TIMER: if (down) rt_features_toggle_timer(); break;
+    case ACT_RESTART: game_key(AK_L1, down); break;   /* the game restarts a level on LB (or X) */
     }
 }
 

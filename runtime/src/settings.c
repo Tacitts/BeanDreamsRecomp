@@ -21,6 +21,8 @@ const RtActionInfo rt_actions[ACT_COUNT] = {
     {"fullscreen", "Toggle fullscreen",            "F11",    "",   ""},
     {"screenshot", "Screenshot",                   "F12",    "",   ""},
     {"timer",      "Show/hide speedrun timer",     "F3",     "",   ""},
+    /* the game's own restart, LB or X on a controller (fixed there), which the keyboard can't otherwise send */
+    {"restart",    "Restart level",                "R",      "",   ""},
 };
 
 void rt_settings_path(const char *path) { snprintf(ini, sizeof ini, "%s", path); }

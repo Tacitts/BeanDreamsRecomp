@@ -877,16 +877,17 @@ static void page_controls(void) {
     for (int c = 0; c < 3; c++) text(cols[c], f_key, C_FAINT, x + c0 + c * cw + S_(6), y, cw, S_(20), DT_SINGLELINE);
     y += S_(24);
     for (int a = 0; a < ACT_COUNT; a++) {
-        int rh = S_(30);
+        int rh = S_(27);   /* 27, not 30: all the rows still fit above the note */
         if (a & 1) rrect(x - S_(8), y, w + S_(8), rh, S_(5), 0x222228, 1);
         text(rt_actions[a].label, f_body, C_TEXT, x, y, c0, rh, DT_SINGLELINE | DT_VCENTER);
         for (int c = 0; c < 3; c++) {
             const char *v = c == 0 ? opt.key1[a] : c == 1 ? opt.key2[a] : opt.pad[a];
             int id = H_CELL + a * 3 + c, cx = x + c0 + c * cw, cy = y + S_(4);
-            if (c == 2 && a <= ACT_BACK) {   /* the game's own controller layout: fixed */
+            if (c == 2 && (a <= ACT_BACK || a == ACT_RESTART)) {   /* the game's own controller layout: fixed */
                 static const char *fixed[] = {"D-pad / stick ←", "D-pad / stick →", "A", "B"},
                                   *fixed_ps[] = {"D-pad / stick ←", "D-pad / stick →", "Cross", "Circle"};
-                text(pad_ps ? fixed_ps[a] : fixed[a], f_btn, C_DIM, cx, cy, cw - S_(10), rh - S_(8), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                const char *f = a == ACT_RESTART ? (pad_ps ? "L1 or Square" : "LB or X") : pad_ps ? fixed_ps[a] : fixed[a];
+                text(f, f_btn, C_DIM, cx, cy, cw - S_(10), rh - S_(8), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 continue;
             }
             int cap = capturing == a && capture_col == c;

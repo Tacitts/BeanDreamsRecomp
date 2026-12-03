@@ -99,7 +99,7 @@ uint64_t rt_jni_responder(void);
 
 /* settings (settings.c, bdr_settings.ini next to the executable) */
 enum { ACT_LEFT, ACT_RIGHT, ACT_TAP, ACT_BACK, ACT_ZOOM, ACT_ACHIEVEMENTS, ACT_FULLSCREEN, ACT_SCREENSHOT, ACT_TIMER,
-       ACT_COUNT };
+       ACT_RESTART, ACT_COUNT };
 typedef struct { const char *id, *label, *key1, *key2, *pad; } RtActionInfo;   /* SDL key / gamepad button names */
 extern const RtActionInfo rt_actions[ACT_COUNT];
 typedef struct {
