@@ -38,8 +38,8 @@ Requirements:
   OpenGL drivers, and Python 3 and clang from your package manager (`sudo apt install python3 clang`),
   which build the game from your APK.
 - macOS (experimental, untested on a real Mac so far): Apple Silicon and macOS 13 or newer, with
-  Apple's Command Line Tools (`xcode-select --install`). The app isn't signed by Apple: right-click it
-  and choose Open the first time. Your game, saves and settings go in
+  Apple's Command Line Tools (`xcode-select --install`). The app isn't signed by Apple: open it once, then
+  allow it in System Settings > Privacy & Security ("Open Anyway"). Your game, saves and settings go in
   `~/Library/Application Support/BeanDreamsRecomp`.
 
 While playing: F11 or Alt+Enter toggles fullscreen, F12 takes a screenshot and F3 shows the speedrun

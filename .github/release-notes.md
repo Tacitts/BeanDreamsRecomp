@@ -29,7 +29,7 @@ please open an issue with what you find (include `game/bdr_runtime.log`).
 - **Linux** also needs Python 3 and clang from your package manager (for example
   `sudo apt install python3 clang`), used once to build the game from your APK.
 - **macOS** needs Apple's Command Line Tools (`xcode-select --install`). The app isn't signed by
-  Apple: right-click it and choose Open the first time.
+  Apple: open it once, then allow it in System Settings > Privacy & Security ("Open Anyway").
 
 ## Getting started
 1. Download the file for your system and extract it anywhere you can write to.
