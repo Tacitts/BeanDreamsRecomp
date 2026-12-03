@@ -1,7 +1,7 @@
 # Bean Dreams Recompiled
 
-An unofficial native Windows port of the Android version of Bean Dreams, with experimental Linux
-and macOS builds. The game's ARM64 code is statically recompiled to run as a native program, with
+An unofficial native Windows and Linux port of the Android version of Bean Dreams, with an
+experimental macOS build. The game's ARM64 code is statically recompiled to run as a native program, with
 no emulator.
 
 You need your own copy of the game (the Bean Dreams 4.8 APK). No game files are included: the
@@ -34,7 +34,7 @@ launcher translates the code from your APK on your own PC the first time you ins
 
 Requirements:
 - Windows: Windows 10 or 11 (64-bit) and a graphics card with OpenGL ES or Direct3D 11 support.
-- Linux (experimental): 64-bit x86 with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3),
+- Linux: 64-bit x86 with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3),
   OpenGL drivers, and Python 3 and clang from your package manager (`sudo apt install python3 clang`),
   which build the game from your APK.
 - macOS (experimental, untested on a real Mac so far): Apple Silicon and macOS 13 or newer, with

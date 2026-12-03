@@ -318,9 +318,8 @@ README = """Bean Dreams Recomp {version}
 =============================
 
 An unofficial native Windows port of the Android version of Bean Dreams, made by static
-recompilation. No game code or data is included (apart from the achievement icons): you
-need your own copy of the game's APK
-(Bean Dreams 4.8 for Android).
+recompilation. No game code or data is included (apart from the game's icon and the
+achievement icons): you need your own copy of the game's APK (Bean Dreams 4.8 for Android).
 
 Getting started
 1. Extract this folder anywhere you can write to (not Program Files).
@@ -382,14 +381,12 @@ with or endorsed by Kumobius.
 Third-party licenses are in the licenses folder.
 """
 
-README_LINUX = """Bean Dreams Recomp {version} for Linux (experimental)
-=====================================================
+README_LINUX = """Bean Dreams Recomp {version} for Linux
+======================================
 
 An unofficial native Linux port of the Android version of Bean Dreams, made by static
-recompilation. No game code or data is included (apart from the achievement icons): you
-need your own copy of the game's APK (Bean Dreams 4.8 for Android). The Linux build is
-experimental: it has had less testing than the Windows build, so please report what works and
-what doesn't.
+recompilation. No game code or data is included (apart from the game's icon and the
+achievement icons): you need your own copy of the game's APK (Bean Dreams 4.8 for Android).
 
 Requirements
 - 64-bit x86 Linux with glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, Debian 13, Arch, SteamOS 3
@@ -443,8 +440,8 @@ README_MACOS = """Bean Dreams Recomp {version} for macOS (experimental)
 =====================================================
 
 An unofficial native port of the Android version of Bean Dreams, made by static recompilation.
-No game code or data is included (apart from the achievement icons): you need your own copy of
-the game's APK (Bean Dreams 4.8 for Android). The macOS build is experimental and hasn't been
+No game code or data is included (apart from the game's icon and the achievement icons): you
+need your own copy of the game's APK (Bean Dreams 4.8 for Android). The macOS build is experimental and hasn't been
 tested on a real Mac yet: please report what works and what doesn't.
 
 Requirements

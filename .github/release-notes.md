@@ -1,20 +1,30 @@
-The first release of Bean Dreams Recompiled: an unofficial native port of the Android version of
-Bean Dreams, made by static recompilation (no emulator).
+Bean Dreams Recompiled: an unofficial native port of the Android version of Bean Dreams, made by
+static recompilation (no emulator).
 
 **You need your own copy of the game** (the Bean Dreams 4.8 APK for Android). No game code is
 included: the launcher translates the code from your APK on your own computer the first time.
+
+## What's new in 1.1.0
+- **Linux is no longer experimental**
+- Achievement pop-ups show what the achievement was for
+- No more Premium purchase prompt when you click a Premium island that isn't open yet
+- PlayStation controllers get their own button names (Cross, Circle, Options...) and a green light bar
+- Holding a controller direction keeps scrolling the achievements menu
+- The program uses the game's own icon
+
+Updating from 1.0.0 through the launcher? Press **Rebuild** on the Play page once: this version
+changes the translated game code.
 
 ## Downloads
 
 | System | File | Status |
 | --- | --- | --- |
 | Windows 10 / 11 (64-bit) | `BeanDreamsRecomp-*-windows-x64.zip` | Supported |
-| Linux (64-bit x86, glibc 2.39+) | `BeanDreamsRecomp-*-linux-x64.tar.gz` | **Experimental** |
+| Linux (64-bit x86, glibc 2.39+) | `BeanDreamsRecomp-*-linux-x64.tar.gz` | Supported |
 | macOS 13+ (Apple Silicon) | `BeanDreamsRecomp-*-macos-arm64.zip` | **Experimental** |
 
-**The Linux and macOS builds are experimental.** They've had much less testing than the Windows
-build, and the macOS build hasn't been run on a real Mac yet. Expect problems, and please open an
-issue with what you find (include `game/bdr_runtime.log`).
+**The macOS build is experimental.** It hasn't been run on a real Mac yet. Expect problems, and
+please open an issue with what you find (include `game/bdr_runtime.log`).
 
 - **Linux** also needs Python 3 and clang from your package manager (for example
   `sudo apt install python3 clang`), used once to build the game from your APK.
