@@ -9,6 +9,10 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build as (X.Y.Z), e.g. to rebuild one platform's file for a release"
+        required: false
 
 permissions:
   contents: write
@@ -69,7 +73,7 @@ jobs:
       - name: Version
         id: ver
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v=0.0.0; fi
+          if [[ -n "${{ inputs.version }}" ]]; then v="${{ inputs.version }}"; elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v=0.0.0; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Build
@@ -144,7 +148,7 @@ jobs:
       - name: Version
         id: ver
         run: |
-          if ("${{ github.ref }}" -like "refs/tags/v*") { $v = "${{ github.ref_name }}".Substring(1) } else { $v = "0.0.0" }
+          if ("${{ inputs.version }}") { $v = "${{ inputs.version }}" } elseif ("${{ github.ref }}" -like "refs/tags/v*") { $v = "${{ github.ref_name }}".Substring(1) } else { $v = "0.0.0" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
       - name: Build
@@ -235,7 +239,7 @@ jobs:
       - name: Version
         id: ver
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v=0.0.0; fi
+          if [[ -n "${{ inputs.version }}" ]]; then v="${{ inputs.version }}"; elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v=0.0.0; fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Build
