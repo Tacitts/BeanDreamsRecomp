@@ -23,7 +23,7 @@ changes the translated game code.
 | Linux (64-bit x86, glibc 2.39+) | `BeanDreamsRecomp-*-linux-x64.tar.gz` | Supported |
 | macOS 13+ (Apple Silicon) | `BeanDreamsRecomp-*-macos-arm64.zip` | **Experimental** |
 
-**The macOS build is experimental.** It hasn't been run on a real Mac yet. Expect problems, and
+**The macOS build is experimental.** It runs on a real Mac, but it has had little testing. Expect problems, and
 please open an issue with what you find (include `game/bdr_runtime.log`).
 
 - **Linux** also needs Python 3 and clang from your package manager (for example

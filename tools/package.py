@@ -458,8 +458,9 @@ README_MACOS = """Bean Dreams Recomp {version} for macOS (experimental)
 
 An unofficial native port of the Android version of Bean Dreams, made by static recompilation.
 No game code or data is included (apart from the game's icon and the achievement icons): you
-need your own copy of the game's APK (Bean Dreams 4.8 for Android). The macOS build is experimental and hasn't been
-tested on a real Mac yet: please report what works and what doesn't.
+need your own copy of the game's APK (Bean Dreams 4.8 for Android). The macOS build is
+experimental: it runs on a real Mac but has had little testing, so please report what works
+and what doesn't.
 
 Requirements
 - A Mac with Apple Silicon (M1 or newer) and macOS 13 Ventura or newer.
