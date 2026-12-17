@@ -19,8 +19,9 @@ launcher translates the code from your APK on your own PC the first time you ins
 - Premium mode always on: each Premium world opens with the island it connects to
 - All 31 achievements, with their icons, pop-ups and an achievements menu
 - Speedrun timer, PNG screenshots, automatic save backups with restore
-- A launcher for installing the game, settings, controls, saves, achievements and updates
-- Updates through the launcher, which keep your game, saves and settings
+- In-window start screen and in-game `F1` settings overlay (Dear ImGui) for installing the game,
+  settings, controls, saves, achievements and updates (with an option to skip the start screen)
+- Updates through the About tab (Windows and Linux), which keep your game, saves and settings
 - Optional Discord "Now playing" status
 
 ## Getting started
@@ -42,9 +43,9 @@ Requirements:
   allow it in System Settings > Privacy & Security ("Open Anyway"). Your game, saves and settings go in
   `~/Library/Application Support/BeanDreamsRecomp`.
 
-While playing: F11 or Alt+Enter toggles fullscreen, F12 takes a screenshot and F3 shows the speedrun
-timer. R restarts a level, like LB or X on a controller. On the world map, Y (or Z) zooms out and back
-in, and View (or Tab) shows achievements.
+While playing: F1 opens the settings overlay, F11 or Alt+Enter toggles fullscreen, F12 takes a
+screenshot and F3 shows the speedrun timer. R restarts a level, like LB or X on a controller. On the
+world map, Y (or Z) zooms out and back in, and View (or Tab) shows achievements.
 
 ## Known issues
 - Google Play features (leaderboards, cloud saves) don't work; achievements earned on a phone don't
@@ -75,8 +76,9 @@ Built on the work of:
   translated game code on the player's PC (included in Windows releases; Linux uses the system's clang)
 - [FFmpeg](https://ffmpeg.org/): decodes the game's music, sounds and videos (LGPL shared libraries,
   included in releases)
+- [Dear ImGui](https://github.com/ocornut/imgui) (MIT): the start screen and in-game F1 settings overlay
 - [Inter](https://rsms.me/inter/) font (SIL OFL) and [stb_truetype](https://github.com/nothings/stb): the
-  launcher's and overlay's text
+  overlay's text
 - [Python](https://www.python.org/): runs the translator (embeddable build included in Windows releases)
 - [ANGLE](https://chromium.googlesource.com/angle/angle): OpenGL ES on Direct3D 11 for drivers without
   OpenGL ES, and on Metal for macOS (included in Windows and macOS releases)

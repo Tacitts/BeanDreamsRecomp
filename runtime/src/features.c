@@ -430,6 +430,12 @@ void rt_features_init(const RtSettings *s, int win_w, int win_h) {
     if (*s->discord_id) rt_discord_init(s->discord_id);
 }
 
+void rt_features_update_settings(const RtSettings *s) {
+    S = *s;
+    timer_on = s->timer;
+    rt_audio_master_volume(s->volume / 100.0f);
+}
+
 void rt_features_step(float dt) { game_clock += dt; }
 
 void rt_features_toggle_timer(void) {

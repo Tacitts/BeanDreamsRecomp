@@ -6,6 +6,10 @@
 #include <stddef.h>
 #include <stdio.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #ifdef _WIN32
 #define OS_SEP "\\"
 #else
@@ -62,3 +66,7 @@ void os_local_time(int *y, int *mo, int *d, int *h, int *mi, int *s, int *ms);
 /* dark window title bar and black window outline where the system draws them (Windows); no-op elsewhere */
 struct SDL_Window;
 void os_window_dark_titlebar(struct SDL_Window *w);
+
+#ifdef __cplusplus
+}
+#endif

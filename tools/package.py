@@ -198,6 +198,7 @@ def package_macos(args) -> None:
         else:
             print(f"note: {name} not found")
     copy(os.path.join(ROOT, "runtime", "res", "fonts", "OFL.txt"), os.path.join(lic, "Inter-OFL.txt"))
+    copy(os.path.join(ROOT, "third_party", "imgui", "LICENSE.txt"), os.path.join(lic, "imgui.txt"))
     with open(os.path.join(top, "README.txt"), "w", encoding="utf-8") as fh:
         fh.write(README_MACOS.format(version=args.version))
 
@@ -246,6 +247,7 @@ def package_linux(args) -> None:
     else:
         print("note: FFmpeg licence not found (pass --ffmpeg PREFIX)")
     copy(os.path.join(ROOT, "runtime", "res", "fonts", "OFL.txt"), os.path.join(lic, "Inter-OFL.txt"))
+    copy(os.path.join(ROOT, "third_party", "imgui", "LICENSE.txt"), os.path.join(lic, "imgui.txt"))
 
     with open(os.path.join(out, "README.txt"), "w", encoding="utf-8") as fh:
         fh.write(README_LINUX.format(version=args.version))
@@ -311,6 +313,7 @@ def package_windows(args) -> None:
     if ffmpeg and os.path.exists(os.path.join(ffmpeg, "LICENSE.txt")):
         copy(os.path.join(ffmpeg, "LICENSE.txt"), os.path.join(lic, "FFmpeg-LGPL.txt"))
     copy(os.path.join(ROOT, "runtime", "res", "fonts", "OFL.txt"), os.path.join(lic, "Inter-OFL.txt"))
+    copy(os.path.join(ROOT, "third_party", "imgui", "LICENSE.txt"), os.path.join(lic, "imgui.txt"))
     msys_lic = os.path.join(PROGRAMS, "angle-msys2", "ucrt64", "share", "licenses")
     for name in ("angleproject", "libgcc", "libstdc++", "libwinpthread", "zlib"):
         d = os.path.join(msys_lic, name)

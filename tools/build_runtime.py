@@ -167,6 +167,7 @@ def main() -> None:
     if IS_WIN:
         mingw, sdl, ffmpeg = find_mingw(args.mingw), find_sdl(args.sdl), find_ffmpeg(args.ffmpeg)
         cc = os.path.join(mingw, "bin", "x86_64-w64-mingw32-clang.exe")
+        cxx = os.path.join(mingw, "bin", "x86_64-w64-mingw32-clang++.exe")
         dep_inc = ["-I", os.path.join(sdl, "include"), "-I", os.path.join(ffmpeg, "include")]
         dep_link = ["-L", os.path.join(sdl, "lib"), "-lSDL3",
                     "-L", os.path.join(ffmpeg, "lib"), "-lavformat", "-lavcodec", "-lavutil", "-lswresample", "-lswscale",
@@ -174,6 +175,7 @@ def main() -> None:
         bundle = []
     else:
         cc = os.environ.get("CC") or shutil.which("clang") or "cc"
+        cxx = os.environ.get("CXX") or shutil.which("clang++") or "c++"
         dep_inc, dep_link, bundle = posix_deps(args)
 
     rt_gen = os.path.join(BUILD, "rt_gen", "imports_gen.c")
@@ -189,22 +191,42 @@ def main() -> None:
             fh.write(ver_text)
     fonts_c = os.path.join(gen_dir, "fonts_gen.c")
     gen_fonts(os.path.join(ROOT, "runtime", "res", "fonts"), fonts_c)
+    imgui_dir = os.path.join(ROOT, "third_party", "imgui")
     inc = ["-I", os.path.join(ROOT, "runtime", "include"), "-I", os.path.join(ROOT, "runtime", "src"),
-           "-I", gen_dir, "-I", os.path.join(ROOT, "third_party"), *dep_inc]
+           "-I", gen_dir, "-I", os.path.join(ROOT, "third_party"),
+           "-I", imgui_dir, "-I", os.path.join(imgui_dir, "backends"), *dep_inc]
     obj_dir = os.path.join(BUILD, "rt_obj")
     os.makedirs(obj_dir, exist_ok=True)
     headers = glob.glob(os.path.join(ROOT, "runtime", "include", "*.h")) + glob.glob(os.path.join(ROOT, "runtime", "src", "*.h")) + [ver_h]
     opt = ["-O0", "-g"] if args.debug else ["-O1", "-g"]
     if not IS_WIN:
         opt += ["-fPIC", "-D_FILE_OFFSET_BITS=64", "-D_GNU_SOURCE"]
-    sources = sorted(glob.glob(os.path.join(ROOT, "runtime", "src", "*.c"))) + [rt_gen, fonts_c]
+    c_sources = sorted(glob.glob(os.path.join(ROOT, "runtime", "src", "*.c"))) + [rt_gen, fonts_c]
+    imgui_sources = [os.path.join(imgui_dir, f) for f in (
+        "imgui.cpp", "imgui_draw.cpp", "imgui_tables.cpp", "imgui_widgets.cpp",
+        os.path.join("backends", "imgui_impl_sdl3.cpp"),
+        os.path.join("backends", "imgui_impl_opengl3.cpp"),
+    )]
+    cpp_sources = sorted(glob.glob(os.path.join(ROOT, "runtime", "src", "*.cpp"))) + imgui_sources
+    sources = c_sources + cpp_sources
+    def obj_name(src: str) -> str:
+        base = os.path.splitext(os.path.basename(src))[0]
+        return os.path.join(obj_dir, base + ".o")
     jobs = []
-    for src in sources:
-        out = os.path.join(obj_dir, os.path.basename(src)[:-2] + ".o")
+    for src in c_sources:
+        out = obj_name(src)
         if stale(out, src, *headers):
             jobs.append([cc, *opt, "-Wall", "-Wno-unused-parameter", *inc, "-c", src, "-o", out])
+    for src in cpp_sources:
+        out = obj_name(src)
+        if stale(out, src, *headers):
+            extra = ["-DIMGUI_IMPL_OPENGL_ES2", "-DIMGUI_IMPL_OPENGL_LOADER_CUSTOM"] if "imgui" in src else ["-DIMGUI_IMPL_OPENGL_ES2"]
+            # imgui_impl_opengl3 uses its own built-in GLES2/GL3 loader when IMGUI_IMPL_OPENGL_LOADER_CUSTOM is NOT set
+            extra = ["-DIMGUI_IMPL_OPENGL_ES2"]
+            jobs.append([cxx, *opt, "-std=c++17", "-Wall", "-Wno-unused-parameter", *extra, *inc, "-c", src, "-o", out])
+    keep_objs = {os.path.splitext(os.path.basename(s))[0] for s in sources} | {"app_res"}
     for stale_obj in glob.glob(os.path.join(obj_dir, "*.o")):   # objects from removed sources
-        if os.path.basename(stale_obj)[:-2] not in {os.path.basename(s)[:-2] for s in sources} | {"app_res"}:
+        if os.path.splitext(os.path.basename(stale_obj))[0] not in keep_objs:
             os.remove(stale_obj)
 
     def run(cmd):
@@ -225,7 +247,7 @@ def main() -> None:
     sdk = os.path.join(OUT, "sdk")
     os.makedirs(os.path.join(sdk, "include"), exist_ok=True)
     exe = os.path.join(OUT, EXE_NAME)
-    objs = [os.path.join(obj_dir, os.path.basename(s)[:-2] + ".o") for s in sources]
+    objs = [obj_name(s) for s in sources]
 
     if IS_WIN:
         # resources: icon, version info, manifest
@@ -242,13 +264,13 @@ def main() -> None:
                             gen_rc, "-o", res_obj], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit(f"resource compile failed:\n{r.stderr}")
-        link = [cc, "-o", exe, *objs, res_obj, "-g", "-mwindows",
+        link = [cxx, "-o", exe, *objs, res_obj, "-g", "-mwindows", "-static-libstdc++", "-static-libgcc",
                 "-Wl,--export-all-symbols", f"-Wl,--out-implib,{os.path.join(sdk, 'libbdr.dll.a')}", *dep_link]
     elif IS_MAC:
         # the game library leaves the runtime's functions undefined and finds them in the executable
-        link = [cc, "-o", exe, *objs, "-g", "-Wl,-export_dynamic", "-Wl,-rpath,@executable_path", *dep_link, "-lm"]
+        link = [cxx, "-o", exe, *objs, "-g", "-Wl,-export_dynamic", "-Wl,-rpath,@executable_path", *dep_link, "-lm"]
     else:
-        link = [cc, "-o", exe, *objs, "-g", "-rdynamic", "-Wl,-rpath,$ORIGIN", *dep_link, "-lm", "-lpthread", "-ldl"]
+        link = [cxx, "-o", exe, *objs, "-g", "-rdynamic", "-Wl,-rpath,$ORIGIN", *dep_link, "-lm", "-lpthread", "-ldl"]
     r = subprocess.run(link, capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(f"link failed:\n{r.stderr[:5000]}")

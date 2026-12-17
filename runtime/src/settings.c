@@ -175,6 +175,7 @@ RtSettings rt_settings_load(void) {
     s.timer = geti("extras", "timer", 0);
     s.backups = geti("extras", "save_backups", 10);
     s.toasts = geti("extras", "achievement_toasts", 1);
+    s.skip_launcher = geti("launcher", "skip", 0);
     gets_("extras", "discord_client_id", "", s.discord_id, sizeof s.discord_id);
     if (s.render_scale < 25) s.render_scale = 25;
     if (s.render_scale > 200) s.render_scale = 200;
@@ -206,6 +207,7 @@ void rt_settings_save(const RtSettings *s) {
     seti("extras", "timer", s->timer);
     seti("extras", "save_backups", s->backups);
     seti("extras", "achievement_toasts", s->toasts);
+    seti("launcher", "skip", s->skip_launcher);
     sets("extras", "discord_client_id", s->discord_id);
 }
 

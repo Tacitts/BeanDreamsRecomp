@@ -5,9 +5,16 @@
 #include <stdarg.h>
 #include "bdr_cpu.h"
 
+#ifdef __cplusplus
+extern "C" {
+#define BDR_NORETURN __attribute__((noreturn))
+#else
+#define BDR_NORETURN _Noreturn
+#endif
+
 /* ---- logging ---- */
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-_Noreturn void rt_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+BDR_NORETURN void rt_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 extern int rt_verbose;
 extern int rt_interactive;
 void rt_install_crash_handler(void);
@@ -110,6 +117,7 @@ typedef struct {
     int rumble, hide_cursor;
     char key1[ACT_COUNT][32], key2[ACT_COUNT][32], pad[ACT_COUNT][32];
     int timer, backups, toasts;
+    int skip_launcher;
     char discord_id[32];
 } RtSettings;
 void rt_settings_path(const char *ini);
@@ -131,8 +139,9 @@ const char *os_exe_dir(void);
 const char *os_game_dir(void);
 int rt_game_installed(void);
 int rt_game_needs_rebuild(void);        /* installed with an older translator */
-int rt_launcher_run(void);          /* 1 = Play pressed */
 int rt_install_cli(const char *apk);  /* installer without the window; returns exit code */
+int rt_install_apk(const char *apk, void (*progress)(int pct, const char *msg, void *ctx), void *ctx,
+                   char *err, size_t err_cap);
 void rt_log_set_path(const char *path);
 #define BDR_TRANSLATOR_VERSION 6         /* must match tools/install_game.py */
 
@@ -188,6 +197,7 @@ int rt_saves_restore(const char *name);
 
 /* extras (features.c) */
 void rt_features_init(const RtSettings *s, int win_w, int win_h);
+void rt_features_update_settings(const RtSettings *s);
 void rt_features_frame(int win_w, int win_h, float dt);    /* draws timer / toasts after the game frame */
 void rt_features_toast(const char *text);
 int rt_pad_is_playstation(int sdl_gamepad_type);
@@ -267,3 +277,7 @@ void rt_video_stop(void);
 /* stdio / filesystem */
 void rt_stdio_init(void);
 void rt_fs_init(const char *apk_host, const char *save_host);  /* UTF-8 host paths */
+
+#ifdef __cplusplus
+}
+#endif

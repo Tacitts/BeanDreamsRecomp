@@ -195,9 +195,9 @@ BDR_STX(uint8_t, stx8)
 /* ---- floating point ---- */
 BDR_INLINE float  getS(CPU *c, int n) { return c->v[n].f[0]; }
 BDR_INLINE double getD(CPU *c, int n) { return c->v[n].fd[0]; }
-BDR_INLINE void setS(CPU *c, int n, float x)  { V128 t = {0}; t.f[0] = x;  c->v[n] = t; }
-BDR_INLINE void setD(CPU *c, int n, double x) { V128 t = {0}; t.fd[0] = x; c->v[n] = t; }
-BDR_INLINE void setV64(CPU *c, int n, uint64_t x) { V128 t = {0}; t.d[0] = x; c->v[n] = t; }
+BDR_INLINE void setS(CPU *c, int n, float x)  { V128 t = {{0}}; t.f[0] = x;  c->v[n] = t; }
+BDR_INLINE void setD(CPU *c, int n, double x) { V128 t = {{0}}; t.fd[0] = x; c->v[n] = t; }
+BDR_INLINE void setV64(CPU *c, int n, uint64_t x) { V128 t = {{0}}; t.d[0] = x; c->v[n] = t; }
 
 BDR_INLINE int isnanf_(float x) { return __builtin_isnan(x); }
 BDR_INLINE float fmax_s(float a, float b) {

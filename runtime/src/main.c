@@ -10,6 +10,7 @@
  * The game is driven through its Java entry points: NativeInit, NativeResized, NativeActivate,
  * NativeRender every frame, pointer events for touches and NativeKeyDownUp for Back. */
 #include "rt.h"
+#include "settings_overlay.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -449,16 +450,10 @@ static void set_window_icon(SDL_Window *w) {
 
 /* ------------------------------------------------------------ main */
 
-static int run_launcher(void) {
-    if (!rt_launcher_run()) return 0;
-    const char *argv[] = {os_exe_path(), "--play", NULL};
-    return os_spawn(argv, os_exe_dir()) ? 0 : 1;
-}
-
 int main(int argc, char **argv) {
     const char *so = NULL, *apk_in = NULL, *save_in = "bdr_save", *shot = NULL, *dll = NULL, *renderer_arg = NULL;
     struct { int frame; float x, y; int dur; } taps[32];
-    int n_taps = 0, play = 0, vsync_set = 0, size_set = 0, scale_set = 0, frames = -1, headless = 0;
+    int n_taps = 0, play = 0, boot_menu = 0, vsync_set = 0, size_set = 0, scale_set = 0, frames = -1, headless = 0;
     int test_shot_frame = -1, test_menu_frame = -1, test_toast_frame = -1, n_pads = 0, step_hz = 60, grab = 0, grab_title_frame = -1, grab_rc = 1;
     char grab_out[OS_PATH] = "";
     const char *test_save = NULL;
@@ -468,7 +463,7 @@ int main(int argc, char **argv) {
     static char so_buf[OS_PATH], apk_buf[OS_PATH], save_buf[OS_PATH], dll_buf[OS_PATH];
 
     os_paths_init();
-    if (argc == 1) return run_launcher();
+    rt_update_cleanup();
 
 #ifdef _WIN32
     /* argv arrives in the ANSI code page; rebuild it as UTF-8 so any path works */
@@ -503,7 +498,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--dll") && i + 1 < argc) dll = argv[++i];
         else if (!strcmp(argv[i], "--play")) play = 1;
         else if (!strcmp(argv[i], "--grab-title")) {   /* launcher banner: see copy_save_for_grab() */
-            play = 1; grab = 1;
+            play = 1; grab = 1; force_target = 1;
             frames = 7200; vsync = 0; vsync_set = 1;
             w = 1920; h = 864; size_set = 1;   /* wide enough that the logo fits the banner's shape */
         }
@@ -544,68 +539,16 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "-v")) rt_verbose = 1;
     }
+    if (argc == 1) {
+        play = 1;
+        boot_menu = !S.skip_launcher || !rt_game_installed() || rt_game_needs_rebuild();
+    }
     (void)vsync_set; (void)scale_set;
     int scripted = frames > 0;   /* automated test run: no backups, fixed window, no remembered position */
     rt_skip_videos = scripted && !vsync;   /* fixed-step tests run faster than real time */
     if (size_set || scripted) fullscreen = 0;
     if (scale_pct < 25) scale_pct = 25;
     if (scale_pct > 200) scale_pct = 200;
-
-    if (play) {
-        /* installed game: everything lives in game\ next to the executable */
-        const char *g = os_game_dir();
-        char p[OS_PATH];
-        if (!rt_game_installed()) {
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Bean Dreams Recomp",
-                                     "Bean Dreams is not installed yet. Start the launcher and choose your APK.", NULL);
-            return 1;
-        }
-        if (rt_game_needs_rebuild()) {
-            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Bean Dreams Recomp",
-                                     "This version of Bean Dreams Recomp needs to rebuild the game. Start the launcher "
-                                     "and click Rebuild.", NULL);
-            return 1;
-        }
-        so = os_join(so_buf, sizeof so_buf, g, "libKumoGame.so", NULL);
-        apk_in = os_join(apk_buf, sizeof apk_buf, g, "bean-dreams.apk", NULL);
-#if defined(_WIN32)
-        dll = os_join(dll_buf, sizeof dll_buf, g, "bdr_game.dll", NULL);
-#elif defined(__APPLE__)
-        dll = os_join(dll_buf, sizeof dll_buf, g, "bdr_game.dylib", NULL);
-#else
-        dll = os_join(dll_buf, sizeof dll_buf, g, "bdr_game.so", NULL);
-#endif
-        save_in = os_join(save_buf, sizeof save_buf, g, "save", NULL);
-        if (test_save) save_in = test_save;   /* tests: a separate save folder, never the player's */
-        rt_log_set_path(os_join(p, sizeof p, g, "bdr_runtime.log", NULL));
-        if (grab) {
-            char from[OS_PATH];
-            os_join(from, sizeof from, g, "save", NULL);
-            os_join(p, sizeof p, g, "cache", "title-save", NULL);
-            copy_save_for_grab(from, p);
-            snprintf(save_buf, sizeof save_buf, "%s", p);
-            save_in = save_buf;
-            rt_log_set_path(os_join(p, sizeof p, g, "cache", "title.log", NULL));
-            os_join(grab_out, sizeof grab_out, g, "cache", "launcher_title.png", NULL);
-            force_target = 1;
-        }
-        rt_interactive = !scripted;
-        if (!scripted && S.backups > 0) rt_saves_backup(S.backups);
-    }
-    if (!so || !apk_in || !dll) {
-        fprintf(stderr, "usage: BeanDreamsRecomp [--play | --install APK | --dll D --so S --apk A] [options]\n");
-        return 2;
-    }
-    if (headless && frames < 0) frames = 600;
-    char apk[1024], save[1024];
-    os_mkdir(save_in);
-    if (!full_path(apk_in, apk, sizeof apk) || !full_path(save_in, save, sizeof save)) rt_fatal("bad path");
-    to_slashes(apk);
-    to_slashes(save);
-    strcat(save, "/");
-    rt_load_game_dll(dll);
-    rt_install_crash_handler();
-    load_bindings();
 
     if (!headless) {
         SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");        /* window icon from the exe's resources */
@@ -618,6 +561,7 @@ int main(int argc, char **argv) {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
         SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+        SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 0);
         /* Renderer: the driver's own OpenGL ES ("native"), or ANGLE (OpenGL ES on Direct3D, bundled
          * libEGL.dll/libGLESv2.dll) for drivers without ES support. "auto" tries native first. */
         const char *renderer = renderer_arg ? renderer_arg : S.renderer;
@@ -653,7 +597,7 @@ int main(int argc, char **argv) {
                 }
             }
             SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true);
-            if (grab) SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+            SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
             SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
             SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
             win = SDL_CreateWindowWithProperties(props);
@@ -672,7 +616,43 @@ int main(int argc, char **argv) {
         if (!ctx) rt_fatal("could not create an OpenGL ES 2.0 context (tried: %s). Update your graphics driver.", renderer);
         SDL_GL_MakeCurrent(win, ctx);
         SDL_GL_SetSwapInterval(vsync);
-        if (!grab) set_window_icon(win);   /* the game's own icon, from the player's APK */
+        if (!grab) {
+            os_window_dark_titlebar(win);
+            set_window_icon(win);   /* the game's own icon, from the player's APK */
+        }
+        int missing = rt_gl_load((rt_gl_loader)SDL_GL_GetProcAddress);
+        if (missing) rt_log("GL: %d functions missing", missing);
+        rt_overlay_init((void *(*)(const char *))SDL_GL_GetProcAddress);
+        if (!grab && !scripted) rt_settings_overlay_init(win, ctx);
+        if (!grab) {
+            SDL_ShowWindow(win);
+            SDL_GetWindowSizeInPixels(win, &win_w, &win_h);
+            rt_overlay_begin(win_w, win_h);
+            rt_overlay_clear(0.05f, 0.06f, 0.08f);
+            rt_overlay_end();
+            SDL_GL_SwapWindow(win);
+        }
+        if (boot_menu) {
+            int boot_rc = rt_settings_overlay_boot(win);
+            if (!boot_rc) {
+                int do_restart = rt_settings_overlay_restart_requested();
+                rt_settings_overlay_shutdown();
+                SDL_Quit();
+                if (do_restart) {
+                    const char *reargv[] = {os_exe_path(), NULL};
+                    os_spawn(reargv, os_exe_dir());
+                }
+                return 0;
+            }
+            S = rt_settings_load();
+            w = S.width; h = S.height; vsync = S.vsync; fullscreen = S.fullscreen;
+            scale_pct = S.render_scale; pixel_filter = S.pixel_filter;
+            SDL_GL_SetSwapInterval(vsync);
+            if (!fullscreen) SDL_SetWindowSize(win, w, h);
+            set_window_icon(win);
+        } else if (!grab && !scripted) {
+            rt_settings_overlay_start_update_check();
+        }
         if (fullscreen) {
             if (S.fullscreen_exclusive) {
                 SDL_DisplayMode mode;
@@ -682,9 +662,6 @@ int main(int argc, char **argv) {
             SDL_SetWindowFullscreen(win, true);
             SDL_SyncWindow(win);
         }
-        int missing = rt_gl_load((rt_gl_loader)SDL_GL_GetProcAddress);
-        if (missing) rt_log("GL: %d functions missing", missing);
-        rt_overlay_init((void *(*)(const char *))SDL_GL_GetProcAddress);
         SDL_GetWindowSizeInPixels(win, &win_w, &win_h);
         typedef const char *(*getstr)(unsigned);
         getstr gs = (getstr)SDL_GL_GetProcAddress("glGetString");
@@ -695,6 +672,65 @@ int main(int argc, char **argv) {
         win_w = game_w = w;
         win_h = game_h = h;
     }
+
+    if (play) {
+        /* installed game: everything lives in game\ next to the executable */
+        const char *g = os_game_dir();
+        char p[OS_PATH];
+        if (!rt_game_installed()) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Bean Dreams Recomp",
+                                     "Bean Dreams is not installed yet. Start BeanDreamsRecomp and choose your APK.", NULL);
+            if (win) { rt_settings_overlay_shutdown(); SDL_Quit(); }
+            return 1;
+        }
+        if (rt_game_needs_rebuild()) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Bean Dreams Recomp",
+                                     "This version of Bean Dreams Recomp needs to rebuild the game. Start BeanDreamsRecomp "
+                                     "and click Rebuild.", NULL);
+            if (win) { rt_settings_overlay_shutdown(); SDL_Quit(); }
+            return 1;
+        }
+        so = os_join(so_buf, sizeof so_buf, g, "libKumoGame.so", NULL);
+        apk_in = os_join(apk_buf, sizeof apk_buf, g, "bean-dreams.apk", NULL);
+#if defined(_WIN32)
+        dll = os_join(dll_buf, sizeof dll_buf, g, "bdr_game.dll", NULL);
+#elif defined(__APPLE__)
+        dll = os_join(dll_buf, sizeof dll_buf, g, "bdr_game.dylib", NULL);
+#else
+        dll = os_join(dll_buf, sizeof dll_buf, g, "bdr_game.so", NULL);
+#endif
+        save_in = os_join(save_buf, sizeof save_buf, g, "save", NULL);
+        if (test_save) save_in = test_save;   /* tests: a separate save folder, never the player's */
+        rt_log_set_path(os_join(p, sizeof p, g, "bdr_runtime.log", NULL));
+        if (grab) {
+            char from[OS_PATH];
+            os_join(from, sizeof from, g, "save", NULL);
+            os_join(p, sizeof p, g, "cache", "title-save", NULL);
+            copy_save_for_grab(from, p);
+            snprintf(save_buf, sizeof save_buf, "%s", p);
+            save_in = save_buf;
+            rt_log_set_path(os_join(p, sizeof p, g, "cache", "title.log", NULL));
+            os_join(grab_out, sizeof grab_out, g, "cache", "launcher_title.png", NULL);
+            force_target = 1;
+        }
+        rt_interactive = !scripted;
+        if (!scripted && S.backups > 0) rt_saves_backup(S.backups);
+    }
+    if (!so || !apk_in || !dll) {
+        fprintf(stderr, "usage: BeanDreamsRecomp [--play | --install APK | --dll D --so S --apk A] [options]\n");
+        if (win) { rt_settings_overlay_shutdown(); SDL_Quit(); }
+        return 2;
+    }
+    if (headless && frames < 0) frames = 600;
+    char apk[1024], save[1024];
+    os_mkdir(save_in);
+    if (!full_path(apk_in, apk, sizeof apk) || !full_path(save_in, save, sizeof save)) rt_fatal("bad path");
+    to_slashes(apk);
+    to_slashes(save);
+    strcat(save, "/");
+    rt_load_game_dll(dll);
+    rt_install_crash_handler();
+    load_bindings();
 
     rt_load_image(so);
     rt_jni_init();
@@ -768,6 +804,21 @@ int main(int argc, char **argv) {
         if (win) {
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) {
+                if (ev.type == SDL_EVENT_QUIT) { running = 0; break; }
+                if (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+                    win_w = ev.window.data1; win_h = ev.window.data2;
+                    update_render_target();
+                    call_entry("NativeResized", 5, (uint64_t)game_w, (uint64_t)game_h);
+                    continue;
+                }
+                if (rt_settings_overlay_open() && rt_settings_overlay_event(&ev)) continue;
+                if (!scripted && !grab && ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && ev.key.key == SDLK_F1) {
+                    if (rt_features_menu_open()) rt_features_menu_input(RT_MENU_CLOSE);
+                    rt_settings_overlay_toggle();
+                    for (int k = 0; k < 256; k++) if (key_holds[k]) { key_holds[k] = 0; key_event(k, 0); }
+                    memset(sticks, 0, sizeof sticks);
+                    continue;
+                }
                 if (rt_features_menu_open() && menu_event(&ev, mouse_down)) continue;
                 int video = rt_video_playing();
                 switch (ev.type) {
@@ -901,6 +952,36 @@ int main(int argc, char **argv) {
                 fullscreen = !fullscreen;
                 SDL_SetWindowFullscreen(win, fullscreen);
             }
+            if (rt_settings_overlay_take_closed()) {
+                int old_w = S.width, old_h = S.height, old_fs = fullscreen, old_ex = S.fullscreen_exclusive;
+                int old_scale = scale_pct, old_pf = pixel_filter;
+                S = rt_settings_load();
+                rt_features_update_settings(&S);
+                load_bindings();
+                vsync = S.vsync;
+                SDL_GL_SetSwapInterval(vsync);
+                fullscreen = S.fullscreen;
+                if (fullscreen != old_fs || (fullscreen && S.fullscreen_exclusive != old_ex)) {
+                    if (fullscreen && S.fullscreen_exclusive) {
+                        SDL_DisplayMode mode;
+                        if (SDL_GetClosestFullscreenDisplayMode(SDL_GetDisplayForWindow(win), S.width, S.height, 0, true, &mode))
+                            SDL_SetWindowFullscreenMode(win, &mode);
+                    } else if (fullscreen) {
+                        SDL_SetWindowFullscreenMode(win, NULL);
+                    }
+                    SDL_SetWindowFullscreen(win, fullscreen);
+                } else if (!fullscreen && (S.width != old_w || S.height != old_h)) {
+                    SDL_SetWindowSize(win, S.width, S.height);
+                }
+                scale_pct = S.render_scale;
+                pixel_filter = S.pixel_filter;
+                if (scale_pct != old_scale || pixel_filter != old_pf) {
+                    update_render_target();
+                    call_entry("NativeResized", 5, (uint64_t)game_w, (uint64_t)game_h);
+                }
+                hide_cursor_for_play();
+            }
+            if (rt_settings_overlay_quit_requested() || rt_settings_overlay_restart_requested()) running = 0;
         }
         rt_platform_frame(entry);
         release_zoom_button();
@@ -930,7 +1011,12 @@ int main(int argc, char **argv) {
          * slow frame, none on a fast one (then nothing new is presented). Scripted test runs use
          * exactly one step per frame. */
         int steps = 0;
-        if (rt_video_playing()) { rt_video_frame(win_w, win_h); steps = 1; video_secs += dt; }   /* the game waits on isPlayingVideo */
+        if (rt_settings_overlay_open()) {
+            /* Freeze game logic while the F1 overlay is open so the bean cannot die in the background. */
+            if (!target_fb) render(0.0f);
+            logic_acc = 0;
+            steps = 1;
+        } else if (rt_video_playing()) { rt_video_frame(win_w, win_h); steps = 1; video_secs += dt; }   /* the game waits on isPlayingVideo */
         else if (headless || (!vsync && scripted)) {
             render(1.0f / (float)step_hz);
             steps = 1;
@@ -964,6 +1050,7 @@ int main(int argc, char **argv) {
         }
         if (win && !rt_video_playing()) present_render_target();
         if (win) rt_features_frame(win_w, win_h, dt);
+        if (win && !grab && !scripted) rt_settings_overlay_draw(win_w, win_h);
         if (f == 0) rt_log("first frame rendered");
         if (win && want_screenshot) { want_screenshot = 0; rt_features_screenshot(win_w, win_h); }
         if (win && shot && frames > 0 && f == frames - 1) screenshot_bmp(shot, win_w, win_h);
@@ -978,7 +1065,12 @@ int main(int argc, char **argv) {
         int x, y;
         if (SDL_GetWindowPosition(win, &x, &y)) rt_settings_save_window(x, y);
     }
+    int do_restart = rt_settings_overlay_restart_requested();
     rt_features_shutdown();
-    if (win) SDL_Quit();
+    if (win) { rt_settings_overlay_shutdown(); SDL_Quit(); }
+    if (do_restart) {
+        const char *reargv[] = {os_exe_path(), NULL};
+        os_spawn(reargv, os_exe_dir());
+    }
     return grab ? grab_rc : 0;
 }
