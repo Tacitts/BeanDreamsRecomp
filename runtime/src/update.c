@@ -80,6 +80,8 @@ static void parse_version(const char *s, int v[3]) {
 int rt_update_check(RtUpdate *u) {
     memset(u, 0, sizeof *u);
     snprintf(u->current, sizeof u->current, "%s", BDR_VER_STRING);
+    const char *rl = SDL_getenv("RECOMPLAUNCHER");
+    if (rl && !strcmp(rl, "1")) return u->state = RT_UPDATE_CURRENT;
     char url[512], curl[OS_PATH], ua[64];
     const char *env = SDL_getenv("BDR_UPDATE_API");   /* testing */
     if (env) snprintf(url, sizeof url, "%s", env);
@@ -124,7 +126,8 @@ int rt_update_check(RtUpdate *u) {
     int a[3], b[3];
     parse_version(u->latest, a);
     parse_version(u->current, b);
-    int newer = a[0] != b[0] ? a[0] > b[0] : a[1] != b[1] ? a[1] > b[1] : a[2] > b[2];
+    int is_dev = (b[0] == 0 && b[1] == 0 && b[2] == 0);
+    int newer = !is_dev && (a[0] != b[0] ? a[0] > b[0] : a[1] != b[1] ? a[1] > b[1] : a[2] > b[2]);
     return u->state = newer && u->zip_url[0] ? RT_UPDATE_AVAILABLE : RT_UPDATE_CURRENT;
 }
 
@@ -139,23 +142,48 @@ static int is_kept(const char *rel) {
     return 0;
 }
 
-typedef struct { const char *src, *dst, *rel; int files, ok; } CopyTree;
+typedef struct { char dst[OS_PATH], old[OS_PATH]; } MovedFile;
+typedef struct {
+    const char *src, *dst, *rel;
+    int files, ok;
+    MovedFile *moved;
+    int n_moved, cap_moved;
+} CopyTree;
+
+static void record_moved(CopyTree *c, const char *dst, const char *old) {
+    if (c->n_moved == c->cap_moved) {
+        c->cap_moved = c->cap_moved ? c->cap_moved * 2 : 16;
+        c->moved = realloc(c->moved, (size_t)c->cap_moved * sizeof *c->moved);
+    }
+    if (!c->moved) return;
+    snprintf(c->moved[c->n_moved].dst, OS_PATH, "%s", dst);
+    snprintf(c->moved[c->n_moved].old, OS_PATH, "%s", old);
+    c->n_moved++;
+}
+
+static void rollback_moved(const CopyTree *c) {
+    for (int i = c->n_moved - 1; i >= 0; i--) {
+        os_remove(c->moved[i].dst);
+        os_rename(c->moved[i].old, c->moved[i].dst);
+    }
+}
 
 static int copy_cb(void *ctx, const char *name, int is_dir);
 
 /* Copy every file under src/rel (the unpacked release) to dst/rel, recursively. */
-static void copy_tree(const char *src, const char *dst, const char *rel, int *files, int *ok) {
+static void copy_tree(CopyTree *root, const char *rel) {
     char dir[OS_PATH];
-    if (*rel) os_join(dir, sizeof dir, src, rel, NULL);
-    else snprintf(dir, sizeof dir, "%s", src);
-    CopyTree c = {src, dst, rel, 0, 1};
-    os_list_dir(dir, copy_cb, &c);
-    *files += c.files;
-    *ok &= c.ok;
+    if (*rel) os_join(dir, sizeof dir, root->src, rel, NULL);
+    else snprintf(dir, sizeof dir, "%s", root->src);
+    const char *prev_rel = root->rel;
+    root->rel = rel;
+    os_list_dir(dir, copy_cb, root);
+    root->rel = prev_rel;
 }
 
 static int copy_cb(void *ctx, const char *name, int is_dir) {
     CopyTree *c = ctx;
+    if (!c->ok) return 1;
     char r[OS_PATH], from[OS_PATH], to[OS_PATH];
     if (*c->rel) os_join(r, sizeof r, c->rel, name, NULL);
     else snprintf(r, sizeof r, "%s", name);
@@ -164,31 +192,53 @@ static int copy_cb(void *ctx, const char *name, int is_dir) {
     os_join(to, sizeof to, c->dst, r, NULL);
     if (is_dir) {
         os_mkdir(to);
-        copy_tree(c->src, c->dst, r, &c->files, &c->ok);
-        return 0;
+        copy_tree(c, r);
+        return !c->ok;
     }
-    if (os_exists(to) && !os_remove(to)) {   /* in use (this exe, its libraries): move it aside */
+    if (os_exists(to) && !os_remove(to)) {   /* in use (this exe, its loaded DLLs): move aside */
         char old[OS_PATH];
         snprintf(old, sizeof old, "%s.old", to);
         os_remove(old);
-        os_rename(to, old);
+        if (!os_rename(to, old)) {
+            c->ok = 0;
+            rt_log("update: could not move locked file aside: %s", to);
+            return 1;
+        }
+        record_moved(c, to, old);
     }
     if (os_rename(from, to) || os_copy_file(from, to)) c->files++;
-    else { c->ok = 0; rt_log("update: could not write %s", to); }
+    else { c->ok = 0; rt_log("update: could not write %s", to); return 1; }
     return 0;
 }
 
+typedef struct { const char *work, *exe_name; char found[OS_PATH]; } FindRoot;
+static int find_root_cb(void *ctx, const char *name, int is_dir) {
+    FindRoot *f = ctx;
+    if (!is_dir || f->found[0]) return 0;
+    char dir[OS_PATH], exe[OS_PATH];
+    os_join(dir, sizeof dir, f->work, name, NULL);
+    os_join(exe, sizeof exe, dir, f->exe_name, NULL);
+    if (os_exists(exe)) { snprintf(f->found, sizeof f->found, "%s", dir); return 1; }
+    return 0;
+}
+
+static void log_tar_line(void *unused, const char *line) {
+    (void)unused;
+    if (line && *line) rt_log("update tar: %s", line);
+}
+
 int rt_update_apply_zip(const char *zip, char *err, size_t cap) {
+    rt_update_cleanup();
     char upd[OS_PATH], work[OS_PATH], tar[OS_PATH];
     os_join(upd, sizeof upd, os_exe_dir(), "update", NULL);
     os_join(work, sizeof work, upd, "unpacked", NULL);
     os_remove_tree(work);
     os_mkdir(work);
     const char *argv[] = {tool("tar", tar, sizeof tar), "-xf", zip, "-C", work, NULL};
-    int rc = os_run(argv, NULL, NULL, NULL, NULL);
+    int rc = os_run(argv, NULL, log_tar_line, NULL, NULL);
     if (rc < 0) { set_err(err, cap, "The tar program is missing, so the update can't be unpacked."); return 0; }
     if (rc) { set_err(err, cap, "The downloaded update couldn't be unpacked."); return 0; }
-    /* the zip holds one folder (BeanDreamsRecomp/) with the program in it */
+    /* The archive may hold files directly or inside one top-level folder (e.g. BeanDreamsRecomp/). */
     char src[OS_PATH], exe[OS_PATH];
 #ifdef _WIN32
     const char *exe_name = "BeanDreamsRecomp.exe";
@@ -199,15 +249,31 @@ int rt_update_apply_zip(const char *zip, char *err, size_t cap) {
     os_join(exe, sizeof exe, src, exe_name, NULL);
     if (!os_exists(exe)) {
         os_join(exe, sizeof exe, work, exe_name, NULL);
-        if (!os_exists(exe)) { set_err(err, cap, "The downloaded update doesn't contain the program."); return 0; }
-        snprintf(src, sizeof src, "%s", work);
+        if (os_exists(exe)) {
+            snprintf(src, sizeof src, "%s", work);
+        } else {
+            FindRoot fr = {work, exe_name, ""};
+            os_list_dir(work, find_root_cb, &fr);
+            if (!fr.found[0]) {
+                os_remove_tree(work);
+                set_err(err, cap, "The downloaded update doesn't contain the program.");
+                return 0;
+            }
+            snprintf(src, sizeof src, "%s", fr.found);
+        }
     }
-    int files = 0, ok = 1;
-    copy_tree(src, os_exe_dir(), "", &files, &ok);
-    rt_log("update: %d files replaced%s", files, ok ? "" : " (some failed)");
+    CopyTree c = {src, os_exe_dir(), "", 0, 1, NULL, 0, 0};
+    copy_tree(&c, "");
+    if (!c.ok) {
+        rt_log("update: failed after %d files, rolling back %d moved files", c.files, c.n_moved);
+        rollback_moved(&c);
+    } else {
+        rt_log("update: %d files replaced (%d locked files moved to .old)", c.files, c.n_moved);
+    }
+    free(c.moved);
     os_remove_tree(work);
-    if (!ok) set_err(err, cap, "Some files couldn't be replaced. Close other copies of the game and try again.");
-    return ok;
+    if (!c.ok) set_err(err, cap, "Some files couldn't be replaced (changes rolled back). Close other copies of the game and try again.");
+    return c.ok;
 }
 
 /* progress while curl downloads: the file's size so far against the expected size */
@@ -259,25 +325,38 @@ int rt_update_download_and_apply(const RtUpdate *u, void (*progress)(int pct, vo
     return ok;
 }
 
-/* At start-up: remove files left aside by an update (they were in use then) and its leftovers. */
+/* At start-up (and before applying a new update): recursively remove *.old files left aside
+ * when locked binaries/DLLs were replaced during a previous update (never touches game/). */
+typedef struct { const char *dir; int depth; } CleanCtx;
+static void cleanup_old_dir(const char *dir, int depth);
 static int old_cb(void *ctx, const char *name, int is_dir) {
+    const CleanCtx *c = (const CleanCtx *)ctx;
+    if (is_dir) {
+        if (!SDL_strcasecmp(name, "game") || !SDL_strcasecmp(name, "screenshots") || !SDL_strcasecmp(name, "logs"))
+            return 0;
+        char sub[OS_PATH];
+        os_join(sub, sizeof sub, c->dir, name, NULL);
+        cleanup_old_dir(sub, c->depth + 1);
+        return 0;
+    }
     size_t n = strlen(name);
-    if (!is_dir && n > 4 && !strcmp(name + n - 4, ".old")) {
+    if (n > 4 && !strcmp(name + n - 4, ".old")) {
         char p[OS_PATH];
-        os_join(p, sizeof p, (const char *)ctx, name, NULL);
+        os_join(p, sizeof p, c->dir, name, NULL);
         os_remove(p);
     }
     return 0;
+}
+
+static void cleanup_old_dir(const char *dir, int depth) {
+    if (depth > 4) return;
+    CleanCtx c = {dir, depth};
+    os_list_dir(dir, old_cb, &c);
 }
 
 void rt_update_cleanup(void) {
     char p[OS_PATH];
     os_join(p, sizeof p, os_exe_dir(), "update", NULL);
     os_remove_tree(p);
-    const char *subdirs[] = {"", "sdk", "python", "toolchain"};
-    for (unsigned i = 0; i < sizeof subdirs / sizeof *subdirs; i++) {
-        if (*subdirs[i]) os_join(p, sizeof p, os_exe_dir(), subdirs[i], NULL);
-        else snprintf(p, sizeof p, "%s", os_exe_dir());
-        os_list_dir(p, old_cb, p);
-    }
+    cleanup_old_dir(os_exe_dir(), 0);
 }

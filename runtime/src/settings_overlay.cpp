@@ -940,7 +940,62 @@ int DrawMainPanel(int win_w, int win_h) {
         ImGui::Separator();
         ImGui::Spacing();
 
-        if (g_bootMode) DrawInstallStatus();
+    if (g_bootMode) {
+        DrawInstallStatus();
+        /* Surface an available / in-progress / completed update right on the start screen so
+         * players don't have to remember to check the About tab. */
+        RtUpdate u{};
+        int uPct = 0;
+        bool uApplied = false;
+        std::string uErr;
+        {
+            std::lock_guard<std::mutex> lk(g_w->updateLock);
+            u = g_w->update;
+            uPct = g_w->updatePct;
+            uApplied = g_w->updateApplied;
+            uErr = g_w->updateErr;
+        }
+        bool uApplying = g_w->updateApplying.load();
+        if (uApplied || uApplying || u.state == RT_UPDATE_AVAILABLE) {
+            if (uApplying) {
+                char lbl[48];
+                snprintf(lbl, sizeof lbl, "Downloading update... %d%%", uPct);
+                ImGui::ProgressBar(uPct / 100.0f, ImVec2(-FLT_MIN, 0), lbl);
+            } else if (uApplied) {
+                const char *btn = "Restart now";
+                float padX = ImGui::GetStyle().FramePadding.x * 2.0f + 6.0f * s;
+                float btnW = ImGui::CalcTextSize(btn).x + padX;
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(ImVec4(0.55f, 0.88f, 0.62f, 1.0f), "Update installed! Restart to use the new version.");
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetContentRegionMax().x - btnW));
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.17f, 0.52f, 0.24f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.64f, 0.30f, 1.0f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.44f, 0.20f, 1.0f));
+                if (ImGui::Button(btn, ImVec2(btnW, 0))) { rt_settings_save(&g_S); g_restartRequested = true; }
+                ImGui::PopStyleColor(3);
+            } else if (u.state == RT_UPDATE_AVAILABLE) {
+#ifdef __APPLE__
+                const char *btn = "Open Releases";
+#else
+                const char *btn = "Update now";
+#endif
+                float padX = ImGui::GetStyle().FramePadding.x * 2.0f + 6.0f * s;
+                float btnW = ImGui::CalcTextSize(btn).x + padX;
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(ImVec4(0.46f, 0.72f, 1.00f, 1.0f), "Update available: %s", u.latest);
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetContentRegionMax().x - btnW));
+                if (ImGui::Button(btn, ImVec2(btnW, 0))) {
+#ifdef __APPLE__
+                    SDL_OpenURL("https://github.com/Tacitts/BeanDreamsRecomp/releases/latest");
+#else
+                    StartUpdateApply();
+#endif
+                }
+                if (!uErr.empty()) ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.40f, 1.0f), "%s", uErr.c_str());
+            }
+            ImGui::Spacing();
+        }
+    }
 
         /* Tabs with bordered content region */
         float footerH = ImGui::GetFrameHeightWithSpacing() * 1.6f;
