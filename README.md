@@ -1,13 +1,28 @@
-# Bean Dreams Recompiled
+<p align="center"><img src="docs/images/logo.png" width="180" alt="Bean Dreams Recompiled logo"></p>
+
+<h1 align="center">Bean Dreams Recompiled</h1>
+
+<p align="center">
+  <b>Bean Dreams (Android) recompiled to run natively on Windows, Linux, and macOS.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Tacitts/BeanDreamsRecomp/releases/latest"><img src="https://img.shields.io/badge/%E2%AC%87_Download-latest_release-0078d6?style=for-the-badge&labelColor=1b2740" alt="Download the latest release"></a>
+</p>
+
+<p align="center">
+  <b><a href="https://github.com/Tacitts/BeanDreamsRecomp/releases">Releases</a></b> ·
+  <a href="docs/DEVELOPMENT.md">Development</a> ·
+  <a href="https://github.com/Tacitts/BeanDreamsRecomp/issues">Issues</a> ·
+  <a href="LICENSE">License</a>
+</p>
 
 An unofficial native Windows and Linux port of the Android version of Bean Dreams, with an
 experimental macOS build. The game's ARM64 code is statically recompiled to run as a native program, with
 no emulator.
 
-You need your own copy of the game (the Bean Dreams 4.8 APK). No game files are included: the
-launcher translates the code from your APK on your own PC the first time you install it.
-
-[Download the latest release](../../releases/latest)
+**You need your own copy of the game (the Bean Dreams 4.8 APK).** No game files are included: the
+start screen translates the code from your APK on your own PC the first time you install it.
 
 ## Features
 - The full game: intro, cutscenes, menus, all levels, music and sound, saves
