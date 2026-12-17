@@ -47,15 +47,6 @@ While playing: F1 opens the settings overlay, F11 or Alt+Enter toggles fullscree
 screenshot and F3 shows the speedrun timer. R restarts a level, like LB or X on a controller. On the
 world map, Y (or Z) zooms out and back in, and View (or Tab) shows achievements.
 
-## Known issues
-- Google Play features (leaderboards, cloud saves) don't work; achievements earned on a phone don't
-  carry over
-- The game's logic always runs at 60 updates per second, as on the phone; faster displays only show
-  frames more often
-- A full playthrough hasn't been confirmed yet, so later levels may have problems
-- Under WSL on Windows, the Linux build lags and its sound crackles: WSL sends the picture and sound
-  over a remote-desktop link. Use the Windows build there; real Linux PCs aren't affected
-
 ## Reporting problems
 Open an issue and attach:
 - `game/bdr_runtime.log` from next to the program (the launcher's About page has a button that opens it)
