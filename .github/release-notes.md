@@ -4,10 +4,12 @@ static recompilation (no emulator).
 **You need your own copy of the game** (the Bean Dreams 4.8 APK for Android). No game code is
 included: the launcher translates the code from your APK on your own computer the first time.
 
-## What's new in 1.1.1
-- **Restart a level from the keyboard**: press R (rebindable on the Controls page). On a controller,
-  LB or X still restarts it.
-- macOS: fixed a crash at start on Apple Silicon, and the downloaded app no longer shows as "damaged"
+## What's new in 1.2.0
+- **In-window start screen and in-game `F1` settings overlay**: replaces the standalone launcher with
+  a Dear ImGui start screen and an `F1` overlay for settings, controls, saves, achievements, and
+  updates while playing (with an option to skip the start screen)
+- **Hardened self-updater**: rolls back automatically if an update fails, cleans up `.old` files
+  recursively, guards dev/RecompLauncher builds, and shows an update banner on the start screen
 
 ## Downloads
 
